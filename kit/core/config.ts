@@ -54,6 +54,12 @@ export function defineConfig(config: McpConfig): McpConfig {
     }
     promptNames.add(prompt.name);
   }
-  if (config.ask) validateAskConfig(config.ask);
+  if (config.ask) {
+    validateAskConfig(config.ask);
+    for (const tool of config.ask.tools ?? []) {
+      if (seen.has(tool.name)) throw new Error(`duplicate tool name "${tool.name}" (in tools and ask.tools)`);
+      seen.add(tool.name);
+    }
+  }
   return config;
 }

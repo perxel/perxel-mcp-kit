@@ -57,6 +57,12 @@ describe("defineConfig", () => {
     ).toThrow(/duplicate tool name "get_time"/);
   });
 
+  it("rejects an ask.tools name already in tools, and a private ask tool", () => {
+    const ask = { model: "m", systemPrompt: "p", allowedOrigins: ["https://x.test"], handoff: [], topics: ["general"] };
+    expect(() => defineConfig(baseConfig({ ask: { ...ask, tools: [publicTool] } }))).toThrow(/duplicate tool name "get_time"/);
+    expect(() => defineConfig(baseConfig({ ask: { ...ask, tools: [privateTool("p_tool", "private:read")] } }))).toThrow(/ask.tools/);
+  });
+
   it("rejects duplicate prompt names", () => {
     const p = definePrompt({ name: "explain", title: "Explain", description: "d", render: () => "x" });
     expect(() => defineConfig(baseConfig({ prompts: [p, p] }))).toThrow(/duplicate prompt name "explain"/);

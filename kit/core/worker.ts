@@ -218,7 +218,7 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
   const finishes: ToolFinish[] = [];
   const perRequest = createMcpHandler(
     () => {
-      const toolCtx: ToolContext = { env, auth: toolAuth, requestId, log };
+      const toolCtx: ToolContext = { env, auth: toolAuth, requestId, log, via: "mcp" };
       return buildServer(config, toolCtx, { onFinish: (f) => finishes.push(f) });
     },
     { legacy: "stateless" },

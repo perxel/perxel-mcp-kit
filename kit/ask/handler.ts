@@ -342,7 +342,7 @@ export async function handleAsk(
   const model = (deps.modelFor ?? askModel)(ask.model, ask, env);
   const runs: AskToolRun[] = [];
   const cited: string[] = [];
-  const toolCtx: ToolContext = { env, auth: null, requestId: crypto.randomUUID(), log };
+  const toolCtx: ToolContext = { env, auth: null, requestId: crypto.randomUUID(), log, via: "ask" };
   const userText = body.text;
   const preModelMs = now() - t0;
   let firstTextMs = -1;
