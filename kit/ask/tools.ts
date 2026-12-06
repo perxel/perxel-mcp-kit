@@ -109,9 +109,9 @@ function slugIn(data: unknown): string | undefined {
   return undefined;
 }
 
-/** Tools offered to Ask: the config's public tools only. Visitors are anonymous. */
+/** Tools offered to Ask: the config's public tools plus `ask.tools` (Ask only). Visitors are anonymous. */
 export function askToolDefs(config: McpConfig): ToolDef[] {
-  return config.tools.filter((t) => t.access === "public");
+  return [...config.tools.filter((t) => t.access === "public"), ...(config.ask?.tools ?? [])];
 }
 
 /**
@@ -123,7 +123,7 @@ export function buildAskTools(opts: AskToolsOptions): ToolSet {
   const { config, ctx, locale, metrics, onSource, onTool, actions = [] } = opts;
   const said = opts.userText ?? "";
   const sourceUrls = new Set<string>();
-  const anonCtx: ToolContext = { ...ctx, auth: null };
+  const anonCtx: ToolContext = { ...ctx, auth: null, via: "ask" };
   const tools: ToolSet = {};
 
   for (const def of askToolDefs(config)) {

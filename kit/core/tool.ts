@@ -8,6 +8,8 @@ export interface ToolContext {
   auth: { userId: string; email?: string; scopes: string[] } | null; // null for anonymous
   requestId: string;
   log: (event: string, fields?: Record<string, unknown>) => void; // structured, no PII, no args
+  /** Who is calling: "mcp" (a client on /mcp) or "ask" (the site's own chat). Lets a tool keep fields off the public MCP. */
+  via?: "mcp" | "ask";
 }
 
 export interface ToolResult {

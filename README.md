@@ -420,6 +420,12 @@ directly (AI SDK). Add an
 `ask` block to `mcp.config.ts` to switch it on; without one, none of the
 routes below exist (404).
 
+`ask.tools` lists tools only the chat gets: they are never registered on
+`/mcp` and never shown in `tools/list` or on the docs page. Use it for data
+the site may show its own visitors but not hand to any MCP client. A tool in
+both places reads `ctx.via` (`"mcp"` or `"ask"`) to leave such fields out of
+its `/mcp` answers.
+
 ```ts
 ask: {
   provider: "openrouter",                      // or "anthropic" (ANTHROPIC_API_KEY); default "openrouter"

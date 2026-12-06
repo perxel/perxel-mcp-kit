@@ -98,7 +98,7 @@ Ask adds one row per turn with `blobs[1]` = `ask.turn`, `blobs[4]` = `ask`, stat
 
 ## Ask (when `config.ask` is set)
 
-- Public tools only; the anonymous `ToolContext` (`auth: null`).
+- Public tools only, plus `ask.tools` (chat only: never on `/mcp`, in `tools/list` or on the docs page); the anonymous `ToolContext` (`auth: null`). `ToolContext.via` is `"ask"` here and `"mcp"` on `/mcp`, so a shared tool can keep a field off the public MCP.
 - Every visitor message redacted before D1 and before `/ask/summary`; raw text goes to the model only.
 - Message text deleted after `retentionDays` (default 90) by the daily cron; `caller_key` nulled with it.
 - Turnstile on a conversation's first turn, an HMAC session after it; exact-origin CORS (`allowedOrigins`), localhost only when the Worker itself is local.

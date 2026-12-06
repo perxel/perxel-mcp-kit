@@ -4,6 +4,8 @@
  * `mcp.config.ts`; a clone without it serves no Ask routes (404).
  */
 
+import type { ToolDef } from "../core/tool.js";
+
 export type AskLocale = "vi" | "en";
 
 export interface AskHandoffLink {
@@ -88,6 +90,11 @@ export interface AskConfig {
   sessionHours?: number;
   /** Actions the model may prepare (`prepare_lead`, `prepare_subscribe`); none when omitted. */
   actions?: AskAction[];
+  /**
+   * Tools only the chat gets: never registered on /mcp, never in tools/list or on the docs page.
+   * For data the site may show its own visitors but not hand to any MCP client. Public access only.
+   */
+  tools?: ToolDef[];
   limits?: AskLimits;
 }
 
@@ -162,6 +169,9 @@ export function validateAskConfig(ask: AskConfig): void {
         throw new Error(`ask.pricing: no price for Anthropic model "${id}"; add it to ask.pricing`);
       }
     }
+  }
+  for (const t of ask.tools ?? []) {
+    if (t.access !== "public") throw new Error(`ask.tools: "${t.name}" must have access "public" (visitors are anonymous)`);
   }
   for (const m of ask.fallbackModels ?? []) {
     if (typeof m !== "string" || m.trim() === "") throw new Error("ask.fallbackModels entries must be non-empty strings");

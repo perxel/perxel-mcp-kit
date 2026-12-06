@@ -456,6 +456,54 @@ describe("tools.list rows", () => {
     expect(p.doubles?.[1]).toBe(-1);
   });
 
+  it("never lists ask.tools on /mcp, and tells tools they run via mcp", async () => {
+    const vias: unknown[] = [];
+    const chatOnly = defineTool({
+      name: "chat_only_tool",
+      title: "Chat only",
+      description: "Chat only.",
+      access: "public",
+      inputSchema: z.object({}),
+      async execute() {
+        return { data: {} };
+      },
+    });
+    const viaTool = defineTool({
+      name: "via_tool",
+      title: "Via",
+      description: "Records ctx.via.",
+      access: "public",
+      inputSchema: z.object({}),
+      async execute(_input, toolCtx) {
+        vias.push(toolCtx.via);
+        return { data: {} };
+      },
+    });
+    const worker = createWorker(
+      defineConfig({
+        ...config,
+        tools: [viaTool],
+        ask: { model: "m", systemPrompt: "p", allowedOrigins: ["https://x.test"], handoff: [], topics: ["general"], tools: [chatOnly] },
+      }),
+    );
+    const { env } = fakeEnv();
+    const { ctx } = fakeCtx();
+    const res = await worker.fetch(
+      new Request("https://mcp.example.com/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "CF-Connecting-IP": "1.2.3.4" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }),
+      env,
+      ctx,
+    );
+    const text = await res.text();
+    expect(text).toContain("via_tool");
+    expect(text).not.toContain("chat_only_tool");
+    await callTool(worker, env, ctx, "via_tool");
+    expect(vias).toEqual(["mcp"]);
+  });
+
   it("writes no tools.list row for a tools/call", async () => {
     const worker = createWorker(config);
     const { env, points } = fakeEnv();
