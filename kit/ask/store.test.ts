@@ -1,8 +1,5 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { FakeD1 } from "./testing/fake-d1.js";
+import { askSchema, FakeD1 } from "./testing/fake-d1.js";
 import {
   appendTurn,
   applyRetention,
@@ -20,8 +17,8 @@ import {
   type AppendTurnInput,
 } from "./store.js";
 
-// The fake executes this real migration SQL, so the tests run against the real schema.
-const INIT_SQL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "migrations", "0001_init.sql"), "utf8");
+// The fake executes the real migration SQL (every file in order), so the tests run against the real schema.
+const INIT_SQL = askSchema();
 
 function testDb(): { fake: FakeD1; db: D1Database } {
   const fake = new FakeD1(INIT_SQL);
@@ -176,6 +173,17 @@ describe("ask store", () => {
       { id: "old-2", locale: "vi" },
     ]);
     expect(await idleWithoutTopic(db, 1_000_000, 1)).toEqual([{ id: "old-1", locale: "vi" }]);
+  });
+
+  it("stores a turn's context on the visitor message only, and retention removes it", async () => {
+    const { db } = testDb();
+    await appendTurn(db, turn({ id: "ctx", now: 100, context: '{"wallet":[]}' }));
+    await appendTurn(db, turn({ id: "none", now: 100 }));
+    const msgs = await getMessages(db, "ctx");
+    expect(msgs.map((m) => [m.role, m.context])).toEqual([["user", '{"wallet":[]}'], ["assistant", null]]);
+    expect((await getMessages(db, "none"))[0]?.context).toBeNull();
+    await applyRetention(db, 1 / 86400, 10_000_000);
+    expect(await getMessages(db, "ctx")).toEqual([]);
   });
 
   it("applyRetention clears text but keeps the conversation row and nulls caller_key", async () => {

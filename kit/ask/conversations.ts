@@ -172,7 +172,9 @@ export async function handleConversations(
           : "";
       return `<div class="msg ${m.role}"><div class="meta">${m.role === "user" ? "Visitor" : "Ask"} · ${fmtDate(m.created_at)}${
         tools ? ` · tools: ${tools}` : ""
-      }${keep}</div>${escapeHtml(m.text)}</div>`;
+      }${keep}</div>${escapeHtml(m.text)}${
+        m.role === "user" && m.context ? `<div class="meta">Context: ${escapeHtml(m.context)}</div>` : ""
+      }</div>`;
     })
     .join("");
   const cited = citedOf(convo)

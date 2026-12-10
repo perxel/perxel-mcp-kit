@@ -15,7 +15,7 @@ import { vietnamDate } from "../core/date.js";
 import type { Env } from "../core/env.js";
 import type { AskTurnRow } from "../core/metrics.js";
 import type { ToolContext } from "../core/tool.js";
-import { ASK_DEFAULTS, askLimits, type AskConfig, type AskLocale } from "./config.js";
+import { ASK_CONTEXT_MAX_BYTES, ASK_DEFAULTS, askLimits, type AskConfig, type AskLocale } from "./config.js";
 import { allowedOrigin, preflight, withCors } from "./cors.js";
 import { cloudflareAskLogger, type AskLogger } from "./logger.js";
 import { askInstructions, summaryInstructions } from "./prompt.js";
@@ -113,6 +113,8 @@ interface AskBody {
   locale: AskLocale;
   page: string;
   turnstileToken?: string;
+  /** The raw `context` object, kept only when it is a plain object of at most `ASK_CONTEXT_MAX_BYTES` as JSON. */
+  context?: Record<string, unknown>;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -155,13 +157,53 @@ function parseAskBody(raw: unknown, maxInputChars: number): AskBody | null {
   if (locale !== "vi" && locale !== "en") return null;
   const text = lastUserText(raw["messages"]);
   if (!text || text.length > maxInputChars) return null;
+  const context = rawContext(raw["context"]);
   return {
     id: id.toLowerCase(),
     text,
     locale,
     page: typeof page === "string" ? page.slice(0, 300) : "",
     ...(typeof turnstileToken === "string" ? { turnstileToken } : {}),
+    ...(context ? { context } : {}),
   };
+}
+
+/** The request's `context` when it is a plain object of at most `ASK_CONTEXT_MAX_BYTES` as JSON (UTF-8), else null. Never a 400. */
+export function rawContext(v: unknown): Record<string, unknown> | null {
+  if (!isRecord(v)) return null;
+  const json = JSON.stringify(v);
+  return new TextEncoder().encode(json).length <= ASK_CONTEXT_MAX_BYTES ? v : null;
+}
+
+export interface TurnContext {
+  /** Instruction text for the model. */
+  text: string;
+  /** JSON of the parsed value, when `ask.context.store` is set. */
+  stored: string | null;
+}
+
+/**
+ * This turn's context from `ask.context`: parse the raw value, then build its instruction
+ * text. A missing config or value, null from `parse`, or an error anywhere means no context.
+ */
+export async function resolveTurnContext(
+  ask: AskConfig,
+  raw: Record<string, unknown> | undefined,
+  locale: AskLocale,
+  toolCtx: ToolContext,
+  log: (event: string, fields?: Record<string, unknown>) => void,
+): Promise<TurnContext | null> {
+  if (!ask.context || !raw) return null;
+  try {
+    const value = await ask.context.parse(raw, toolCtx);
+    if (value === null || value === undefined) return null;
+    const text = ask.context.instructions(value, locale);
+    if (typeof text !== "string" || !text.trim()) return null;
+    return { text, stored: ask.context.store ? JSON.stringify(value) : null };
+  } catch (err) {
+    log("ask.context_error", { message: err instanceof Error ? err.message : String(err) });
+    return null;
+  }
 }
 
 interface StepPerf {
@@ -344,6 +386,7 @@ export async function handleAsk(
   const cited: string[] = [];
   const toolCtx: ToolContext = { env, auth: null, requestId: crypto.randomUUID(), log, via: "ask" };
   const userText = body.text;
+  const turnContext = await resolveTurnContext(ask, body.context, body.locale, toolCtx, log);
   const preModelMs = now() - t0;
   let firstTextMs = -1;
 
@@ -382,7 +425,7 @@ export async function handleAsk(
       });
       const result = streamText({
         model,
-        instructions: askInstructions(ask, body.locale, body.page),
+        instructions: askInstructions(ask, body.locale, body.page, turnContext?.text),
         ...(askProviderOptions(ask) ? { providerOptions: askProviderOptions(ask) } : {}),
         messages: [...history, { role: "user", content: userText }],
         tools,
@@ -435,6 +478,7 @@ export async function handleAsk(
                 tokensOut,
                 costUsd,
                 cited,
+                context: turnContext?.stored ?? null,
               },
               handoff,
             ),

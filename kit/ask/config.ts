@@ -4,7 +4,7 @@
  * `mcp.config.ts`; a clone without it serves no Ask routes (404).
  */
 
-import type { ToolDef } from "../core/tool.js";
+import type { ToolContext, ToolDef } from "../core/tool.js";
 
 export type AskLocale = "vi" | "en";
 
@@ -55,6 +55,23 @@ export interface AskPricing {
 export type AskProvider = "openrouter" | "anthropic";
 export type AskEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
+/**
+ * Per-turn context the website sends with a question (the request's `context` field, a
+ * plain object of at most `ASK_CONTEXT_MAX_BYTES` as JSON). Only the current turn carries
+ * it; history turns don't. Without `ask.context` the field is ignored.
+ */
+export interface AskContextConfig {
+  /** Validate what the website sent; null = no context this turn. Gets the same context object as the tools. */
+  parse: (raw: unknown, ctx: ToolContext) => unknown | null | Promise<unknown | null>;
+  /** The instruction text for a parsed context (data for the model, not rules). */
+  instructions: (value: unknown, locale: AskLocale) => string;
+  /** Save the parsed value with the visitor's message (default false). Cleared by retention with the text. */
+  store?: boolean;
+}
+
+/** Largest `context` the kit reads from a request, as JSON. */
+export const ASK_CONTEXT_MAX_BYTES = 2048;
+
 export interface AskConfig {
   /** Where model calls go (default "openrouter"). "anthropic" needs the `ANTHROPIC_API_KEY` secret. */
   provider?: AskProvider;
@@ -95,6 +112,8 @@ export interface AskConfig {
    * For data the site may show its own visitors but not hand to any MCP client. Public access only.
    */
   tools?: ToolDef[];
+  /** Per-turn context from the website (see `AskContextConfig`); the request's `context` field is ignored without it. */
+  context?: AskContextConfig;
   limits?: AskLimits;
 }
 
@@ -172,6 +191,12 @@ export function validateAskConfig(ask: AskConfig): void {
   }
   for (const t of ask.tools ?? []) {
     if (t.access !== "public") throw new Error(`ask.tools: "${t.name}" must have access "public" (visitors are anonymous)`);
+  }
+  if (ask.context !== undefined) {
+    if (typeof ask.context?.parse !== "function" || typeof ask.context?.instructions !== "function") {
+      throw new Error("ask.context needs parse and instructions functions");
+    }
+    if (ask.context.store !== undefined && typeof ask.context.store !== "boolean") throw new Error("ask.context.store must be a boolean");
   }
   for (const m of ask.fallbackModels ?? []) {
     if (typeof m !== "string" || m.trim() === "") throw new Error("ask.fallbackModels entries must be non-empty strings");

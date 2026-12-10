@@ -37,6 +37,7 @@ describe("ask config", () => {
       defineConfig(config(ask({ provider: "anthropic", model: "claude-new", pricing: { "claude-new": { inputPerMTok: 1, outputPerMTok: 2 } } }))),
     ).not.toThrow();
     expect(() => defineConfig(config(ask({ limits: { questionsPerVisitorPerDay: 5, questionsPerIpPerDay: 20 } })))).not.toThrow();
+    expect(() => defineConfig(config(ask({ context: { parse: () => null, instructions: () => "", store: true } })))).not.toThrow();
   });
 
   it.each([
@@ -57,6 +58,8 @@ describe("ask config", () => {
     ["duplicate action", { actions: ["lead", "lead"] }],
     ["bad handoff locale", { handoff: [{ label: "x", href: "y", locale: "fr" as "vi" }] }],
     ["unknown provider", { provider: "openai" as "anthropic" }],
+    ["context without parse", { context: { instructions: () => "" } as unknown as AskConfig["context"] }],
+    ["context store not boolean", { context: { parse: () => null, instructions: () => "", store: "yes" } as unknown as AskConfig["context"] }],
     ["Anthropic model with no price", { provider: "anthropic", model: "claude-new" }],
     ["Anthropic summary model with no price", { provider: "anthropic", model: "claude-haiku-5-5", summaryModel: "claude-new" }],
     ["fallback models on Anthropic", { provider: "anthropic", model: "claude-haiku-5-5", fallbackModels: ["claude-sonnet-5-5"] }],
