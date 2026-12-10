@@ -549,6 +549,17 @@ describe("ask.context (per-turn context from the website)", () => {
     expect(via).toBe("ask");
   });
 
+  it("stores the parsed context with the visitor message only when store is true", async () => {
+    const kept = setup({ config: withContext({ ...wallet, store: true }) });
+    await kept.run(req(askBody("hi", { context: { wallet: ["card-a"], extra: 1 } })));
+    const [user, assistant] = await getMessages(kept.db, ID);
+    expect(user?.context).toBe('{"wallet":["card-a"]}');
+    expect(assistant?.context).toBeNull();
+    const notKept = setup({ config: withContext(wallet) });
+    await notKept.run(req(askBody("hi", { context: { wallet: ["card-a"] } })));
+    expect((await getMessages(notKept.db, ID))[0]?.context).toBeNull();
+  });
+
   it("only the current turn carries context", async () => {
     const s = setup({ config: withContext(wallet) });
     const first = await s.run(req(askBody("one", { context: { wallet: ["card-a"] } })));

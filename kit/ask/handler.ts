@@ -478,6 +478,7 @@ export async function handleAsk(
                 tokensOut,
                 costUsd,
                 cited,
+                context: turnContext?.stored ?? null,
               },
               handoff,
             ),

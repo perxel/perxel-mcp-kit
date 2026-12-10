@@ -31,6 +31,8 @@ export interface MessageRow {
   role: "user" | "assistant";
   text: string;
   tools: string | null;
+  /** JSON of the turn's context (visitor messages, `ask.context.store`); null otherwise. */
+  context: string | null;
   created_at: number;
 }
 
@@ -62,6 +64,8 @@ export interface AppendTurnInput {
   tokensOut: number;
   costUsd: number;
   cited: string[];
+  /** JSON of the turn's parsed context, stored with the visitor message (`ask.context.store`). */
+  context?: string | null;
 }
 
 export interface ListConversationsInput {
@@ -135,8 +139,8 @@ export async function appendTurn(db: D1Database, turn: AppendTurnInput): Promise
           cited,
         );
   const userStmt = db
-    .prepare("INSERT INTO messages (conversation_id, seq, role, text, tools, created_at) VALUES (?, ?, 'user', ?, NULL, ?)")
-    .bind(turn.id, baseSeq, turn.user, turn.now);
+    .prepare("INSERT INTO messages (conversation_id, seq, role, text, tools, context, created_at) VALUES (?, ?, 'user', ?, NULL, ?, ?)")
+    .bind(turn.id, baseSeq, turn.user, turn.context ?? null, turn.now);
   const assistantStmt = db
     .prepare("INSERT INTO messages (conversation_id, seq, role, text, tools, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)")
     .bind(turn.id, baseSeq + 1, turn.assistant, JSON.stringify(turn.tools), turn.now);
@@ -177,7 +181,10 @@ export async function idleWithoutTopic(db: D1Database, olderThanMs: number, limi
   return res.results;
 }
 
-/** Clears at most `RETENTION_BATCH` conversations per run; the next daily run takes the rest. */
+/**
+ * Clears at most `RETENTION_BATCH` conversations per run; the next daily run takes the rest.
+ * Deleting the message rows removes their text and stored context together.
+ */
 export const RETENTION_BATCH = 200;
 
 export async function applyRetention(db: D1Database, days: number, now: number): Promise<number> {
@@ -226,7 +233,7 @@ export async function loadTurnState(db: D1Database, id: string, costSinceMs: num
         "SELECT id, started_at, last_at, locale, page, country, caller_key, turns, tokens_in, tokens_out, cost_usd, model, topic, handoff, lead_sent, cited, text_deleted_at FROM conversations WHERE id = ?",
       )
       .bind(id),
-    db.prepare("SELECT conversation_id, seq, role, text, tools, created_at FROM messages WHERE conversation_id = ? ORDER BY seq ASC").bind(id),
+    db.prepare("SELECT conversation_id, seq, role, text, tools, context, created_at FROM messages WHERE conversation_id = ? ORDER BY seq ASC").bind(id),
     ...(costSinceMs === null
       ? []
       : [db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM conversations WHERE last_at >= ?").bind(costSinceMs)]),
@@ -242,7 +249,7 @@ export async function loadTurnState(db: D1Database, id: string, costSinceMs: num
 
 export async function getMessages(db: D1Database, id: string): Promise<MessageRow[]> {
   const res = await db
-    .prepare("SELECT conversation_id, seq, role, text, tools, created_at FROM messages WHERE conversation_id = ? ORDER BY seq ASC")
+    .prepare("SELECT conversation_id, seq, role, text, tools, context, created_at FROM messages WHERE conversation_id = ? ORDER BY seq ASC")
     .bind(id)
     .all<MessageRow>();
   return res.results;

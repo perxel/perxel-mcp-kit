@@ -69,6 +69,18 @@ describe("ask conversations page", () => {
     expect(html).toContain("https://example.com/a");
   });
 
+  it("shows a visitor message's stored context, escaped", async () => {
+    const d = await db();
+    await appendTurn(d, {
+      id: ID, now: NOW - 500, locale: "vi", page: "/", country: "VN", callerKey: "ip:x", model: "m",
+      user: "thẻ nào?", assistant: "Thẻ A.", tools: [], tokensIn: 1, tokensOut: 1, costUsd: 0, cited: [],
+      context: JSON.stringify({ wallet: [{ id: "<b>a</b>" }] }),
+    });
+    const html = await (await handleConversations(local(`/dash/conversations/${ID}`), { ASK_DB: d } as unknown as Env, config, "/dash", NOW)).text();
+    expect(html).toContain("Context: {&quot;wallet&quot;:[{&quot;id&quot;:&quot;&lt;b&gt;a&lt;/b&gt;&quot;}]}");
+    expect(html.match(/Context: /g)).toHaveLength(1); // only the turn that had one
+  });
+
   it("refuses cross-site POSTs in production", async () => {
     const env = { ASK_DB: await db(), MCP_PUBLIC_URL: "https://mcp.example.com" } as unknown as Env;
     // Access is checked first; this request has no JWT, so it never reaches the action.
