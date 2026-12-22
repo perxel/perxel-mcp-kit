@@ -18,6 +18,7 @@ import type { McpConfig } from "./config.js";
 import { dashPathFor, handleDash, isDashPath } from "./dash.js";
 import { renderDocsPage } from "./docs-page.js";
 import type { Env } from "./env.js";
+import { machineFor, traceIdOf, type Machine } from "./machine.js";
 import {
   buildProvider,
   gateCallsFromBody,
@@ -300,6 +301,17 @@ interface ValidatedIdentity {
   clientId?: string;
 }
 
+/** What the provider would hand on for a signed-in user, for a machine's key. */
+function machineContext(ctx: ExecutionContext, machine: Machine, publicUrl: string): ExecutionContext {
+  const userId = `machine:${machine.name}`;
+  return {
+    waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p),
+    passThroughOnException: () => ctx.passThroughOnException(),
+    props: { userId, email: null },
+    auth: { token: "", audience: `${publicUrl}/mcp`, scope: machine.scopes, userId, clientId: userId },
+  } as unknown as ExecutionContext;
+}
+
 /**
  * The kit entry: `export default createWorker(config)` in the clone's `src/index.ts`.
  * One-Worker OAuth shape (task 3.5): the gate answers 401 itself for private
@@ -310,8 +322,9 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
     const url = new URL(request.url);
     const path = url.pathname;
     const requestId = crypto.randomUUID();
+    const traceId = traceIdOf(request.headers.get("traceparent"));
     const log = (event: string, fields?: Record<string, unknown>) =>
-      console.log(JSON.stringify({ requestId, event, ...fields }));
+      console.log(JSON.stringify({ requestId, ...(traceId ? { traceId } : {}), event, ...fields }));
     const publicUrl = (env.MCP_PUBLIC_URL as string | undefined) ?? `http://${url.host}`;
 
     // The provider needs the handlers before it exists; the default handler
@@ -509,6 +522,10 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
         log("request", { route: "mcp", method: request.method, status: 401, latencyMs });
         return res;
       }
+
+      // A program with its own key (MACHINE_KEYS) goes on with that key's scopes and no email.
+      const machine = await machineFor(env.MACHINE_KEYS, authHeader);
+      if (machine) return apiHandler.fetch(request, env, machineContext(ctx, machine, publicUrl));
 
       // A token is present (or a public call chose to send one): the provider
       // validates it and routes to the apiHandler above, or answers 401
