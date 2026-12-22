@@ -13,6 +13,8 @@ export interface Env {
   CONTENT_URL?: string;
   IP_HASH_SALT?: string;
   COOKIE_ENCRYPTION_KEY?: string;
+  /** Secret, optional: keys for programs, JSON of name to `{ sha256, scopes }` (kit/core/machine.ts). */
+  MACHINE_KEYS?: string;
   ACCESS_CLIENT_ID?: string;
   ACCESS_CLIENT_SECRET?: string;
   ACCESS_TOKEN_URL?: string;

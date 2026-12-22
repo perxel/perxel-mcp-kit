@@ -375,6 +375,25 @@ login` first (it opens a browser).
 | `CF_API_TOKEN` | secret | proxy | Account Analytics Read token |
 | `PROXY_KEYS` | secret | proxy | `{"<sha256 of each MCP's key>": "mcp_<slug>", ...}` |
 
+## Keys for programs (optional)
+
+A program that can't sign in (another Worker of yours, a script) can call a private MCP with a key of
+its own. Set the secret `MACHINE_KEYS`, JSON of a name to the key's SHA-256 and the scopes it gets:
+
+```
+{"my-hub": {"sha256": "<hex>", "scopes": ["private:read", "private:write"]}}
+```
+
+```
+KEY=$(openssl rand -hex 32)        # give this to the program
+printf %s "$KEY" | shasum -a 256   # this goes in MACHINE_KEYS
+pnpm exec wrangler secret put MACHINE_KEYS -c wrangler.mcp.jsonc
+```
+
+The program sends `Authorization: Bearer <key>`. Its calls carry `userId: "machine:my-hub"`, **no
+email** (check any tool that needs one) and only the listed scopes. Limits, scopes and metrics apply as
+for a person. Without the secret nothing changes. Removing the name from the secret ends the key.
+
 ## Public dashboard demo
 
 By default `/dash` is private (Access, above). To show it off as a live demo
