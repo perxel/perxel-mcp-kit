@@ -56,15 +56,23 @@ export function isDashPath(path: string, dashPath: string): boolean {
   return path === dashPath || path.startsWith(`${dashPath}/`);
 }
 
-type PanelId = "totals" | "timeline" | "latency" | "tools" | "clients" | "connections" | "auth" | "countries" | "errors";
+type PanelId = "totals" | "timeline" | "latency" | "tools" | "clients" | "connections" | "auth" | "countries" | "errors" | "apps" | "inputs";
 
 /** Tool-call panels skip the Ask turn rows and the `tools.list` (connection) rows. */
 const EXCLUDE_ASK_TURN = " AND blob2 != 'ask.turn' AND blob2 != 'tools.list'";
 
+/** "external" (the default) hides the operator's own calls, "all" shows them. */
+export type DashTraffic = "external" | "all";
+
+/** Own traffic: `blob11`, or a client family of `internal`. Older rows have neither, so they stay. */
+const EXTERNAL_ONLY = " AND blob11 != 'internal' AND blob5 != 'internal'";
+const sinceFor = (hours: number, traffic: DashTraffic) =>
+  `timestamp > now() - INTERVAL '${hours}' HOUR${traffic === "all" ? "" : EXTERNAL_ONLY}`;
+
 /** The fixed SQL per panel. Every query reads only `dataset` and ends in FORMAT JSON. */
-export function dashQueries(dataset: string, range: DashRange): Record<PanelId, string> {
+export function dashQueries(dataset: string, range: DashRange, traffic: DashTraffic = "external"): Record<PanelId, string> {
   const r = DASH_RANGES[range];
-  const since = `timestamp > now() - INTERVAL '${r.hours}' HOUR`;
+  const since = sinceFor(r.hours, traffic);
   const bucket = `toStartOfInterval(timestamp, INTERVAL '${r.bucketHours}' HOUR)`;
   const calls = "sum(_sample_interval) AS calls";
   const breakdown = (col: string) =>
@@ -95,8 +103,15 @@ export function dashQueries(dataset: string, range: DashRange): Record<PanelId, 
     auth: breakdown("blob7"),
     countries: breakdown("blob8"),
     errors:
-      `SELECT blob2 AS tool, blob3 AS status, blob4 AS code, ${calls} FROM ${dataset} ` +
-      `WHERE ${since}${EXCLUDE_ASK_TURN} AND blob3 != 'ok' GROUP BY tool, status, code ORDER BY calls DESC LIMIT 10 FORMAT JSON`,
+      `SELECT blob2 AS tool, blob3 AS status, blob4 AS code, blob17 AS wrong, ${calls} FROM ${dataset} ` +
+      `WHERE ${since}${EXCLUDE_ASK_TURN} AND blob3 != 'ok' GROUP BY tool, status, code, wrong ORDER BY calls DESC LIMIT 10 FORMAT JSON`,
+    apps:
+      `SELECT blob12 AS k, ${calls} FROM ${dataset} WHERE ${since}${EXCLUDE_ASK_TURN} AND blob12 != '' ` +
+      `GROUP BY k ORDER BY calls DESC LIMIT 10 FORMAT JSON`,
+    // One row per tool and set of names; the page adds them up per name.
+    inputs:
+      `SELECT blob2 AS tool, blob16 AS inputs, ${calls} FROM ${dataset} WHERE ${since}${EXCLUDE_ASK_TURN} AND blob16 != '' ` +
+      `GROUP BY tool, inputs ORDER BY calls DESC LIMIT 500 FORMAT JSON`,
   };
 }
 
@@ -111,10 +126,10 @@ export interface AskDashQueries {
 const ASK_TIMED = " AND blob2 = 'ask.turn' AND blob3 = 'ok' AND double7 > 0 AND double5 > 0";
 
 /** Ask-specific Analytics Engine queries. Returns empty object when ask is not configured. */
-export function askDashQueries(dataset: string, range: DashRange): AskDashQueries {
+export function askDashQueries(dataset: string, range: DashRange, traffic: DashTraffic = "external"): AskDashQueries {
   const r = DASH_RANGES[range];
   const q = (level: number, col: string) => `quantileExactWeighted(${level})(${col}, _sample_interval)`;
-  const since = `timestamp > now() - INTERVAL '${r.hours}' HOUR`;
+  const since = sinceFor(r.hours, traffic);
   const bucket = `toStartOfInterval(timestamp, INTERVAL '${r.bucketHours}' HOUR)`;
   const calls = "sum(_sample_interval) AS calls";
   return {
@@ -328,6 +343,7 @@ export interface DashPageInput {
   config: McpConfig;
   dashPath: string;
   range: DashRange;
+  traffic?: DashTraffic;
   now: number;
   viewer: string | null;
   /** Why data is missing entirely (no binding/key), or null. */
@@ -339,7 +355,7 @@ export interface DashPageInput {
 }
 
 export function renderDashPage(input: DashPageInput): string {
-  const { config, dashPath, range, now, viewer, notice, panels, askPanels, askTopicCounts, askOutcomeCounts } = input;
+  const { config, dashPath, range, traffic = "external", now, viewer, notice, panels, askPanels, askTopicCounts, askOutcomeCounts } = input;
   const r = DASH_RANGES[range];
   const get = (id: PanelId): PanelResult => panels[id] ?? { rows: [] };
 
@@ -410,15 +426,39 @@ export function renderDashPage(input: DashPageInput): string {
       (row) =>
         `<tr><td><code>${escapeHtml(str(row["tool"]))}</code></td><td>${escapeHtml(str(row["status"]))}</td><td>${escapeHtml(
           str(row["code"]) || "–",
-        )}</td><td class="n">${fmtInt(num(row["calls"]))}</td></tr>`,
+        )}</td><td>${escapeHtml(str(row["wrong"]).replace(/,/g, ", ") || "–")}</td><td class="n">${fmtInt(num(row["calls"]))}</td></tr>`,
     )
     .join("");
+
+  const used = new Map<string, { tool: string; name: string; calls: number }>();
+  for (const row of rowsOf(get("inputs"))) {
+    const tool = str(row["tool"]);
+    for (const name of str(row["inputs"]).split(",").filter(Boolean)) {
+      const id = `${tool} ${name}`;
+      const entry = used.get(id) ?? { tool, name, calls: 0 };
+      entry.calls += num(row["calls"]) ?? 0;
+      used.set(id, entry);
+    }
+  }
+  const inputRows = [...used.values()]
+    .sort((a, b) => a.tool.localeCompare(b.tool) || b.calls - a.calls)
+    .map(
+      (u) =>
+        `<tr><td><code>${escapeHtml(u.tool)}</code></td><td><code>${escapeHtml(u.name)}</code></td><td class="n">${fmtInt(u.calls)}</td></tr>`,
+    )
+    .join("");
+
+  const href = (r: DashRange, t: DashTraffic) => escapeHtml(`${dashPath}/?range=${r}${t === "all" ? "&traffic=all" : ""}`);
+  const trafficLink =
+    traffic === "all"
+      ? `<a href="${href(range, "external")}">Hide own traffic</a>`
+      : `<a href="${href(range, "all")}">Show own traffic</a>`;
 
   const rangeLinks = (Object.keys(DASH_RANGES) as DashRange[])
     .map((k) =>
       k === range
         ? `<span class="on">${k}</span>`
-        : `<a href="${escapeHtml(`${dashPath}/?range=${k}`)}">${k}</a>`,
+        : `<a href="${href(k, traffic)}">${k}</a>`,
     )
     .join("");
 
@@ -560,8 +600,10 @@ export function renderDashPage(input: DashPageInput): string {
 </head>
 <body>
 <header>
-  <div><h1>${escapeHtml(config.name)}</h1><div class="muted">Last ${escapeHtml(r.label)} · ${escapeHtml(generated)} (Vietnam time)</div></div>
-  <nav class="range">${rangeLinks}</nav>
+  <div><h1>${escapeHtml(config.name)}</h1><div class="muted">Last ${escapeHtml(r.label)} · ${escapeHtml(generated)} (Vietnam time) · ${
+    traffic === "all" ? "all traffic" : "own traffic hidden"
+  }</div></div>
+  <nav class="range">${rangeLinks}${trafficLink}</nav>
 </header>
 ${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ""}
 <section class="tiles">${tiles}</section>
@@ -586,14 +628,21 @@ ${panelError(get("totals"))}
 
 <div class="grid2">
   <div class="card"><h2>Clients</h2>${panelError(get("clients"))}${barList(kv("clients"), "No data.")}</div>
+  <div class="card"><h2>Apps</h2>${panelError(get("apps"))}${barList(kv("apps"), "No data.")}</div>
   <div class="card"><h2>Connections (tool list reads)</h2>${panelError(get("connections"))}${barList(kv("connections"), "No connections in this range.")}</div>
   <div class="card"><h2>Auth</h2>${panelError(get("auth"))}${barList(kv("auth"), "No data.")}</div>
   <div class="card"><h2>Countries</h2>${panelError(get("countries"))}${barList(kv("countries"), "No data.")}</div>
 </div>
 
+<div class="card"><h2>Inputs used</h2>${panelError(get("inputs"))}${
+    inputRows
+      ? `<table><tr><th>Tool</th><th>Input</th><th class="n">Calls</th></tr>${inputRows}</table>`
+      : `<p class="muted">No inputs recorded in this range.</p>`
+  }</div>
+
 <div class="card"><h2>Top problems</h2>${panelError(get("errors"))}${
     errorRows
-      ? `<table><tr><th>Tool</th><th>Status</th><th>Code</th><th class="n">Calls</th></tr>${errorRows}</table>`
+      ? `<table><tr><th>Tool</th><th>Status</th><th>Code</th><th>Wrong inputs</th><th class="n">Calls</th></tr>${errorRows}</table>`
       : `<p class="muted">No failed calls in this range.</p>`
   }</div>
 
@@ -713,6 +762,8 @@ export async function handleDash(
   const rangeParam = url.searchParams.get("range") ?? "7d";
   const range: DashRange = rangeParam in DASH_RANGES ? (rangeParam as DashRange) : "7d";
 
+  const traffic: DashTraffic = url.searchParams.get("traffic") === "all" ? "all" : "external";
+
   let notice: string | null = null;
   const panels: Partial<Record<PanelId, PanelResult>> = {};
   let askPanels: Partial<Record<keyof AskDashQueries, PanelResult>> = {};
@@ -724,13 +775,13 @@ export async function handleDash(
   } else if (!env.DASH_PROXY_KEY) {
     notice = "DASH_PROXY_KEY is not set: showing an empty dashboard.";
   } else {
-    const queries = dashQueries(datasetFor(config.slug), range);
+    const queries = dashQueries(datasetFor(config.slug), range, traffic);
     const ids = Object.keys(queries) as PanelId[];
     const results = await Promise.all(ids.map((id) => runQuery(env, queries[id], log)));
     ids.forEach((id, i) => (panels[id] = results[i]));
 
     if (config.ask) {
-      const askQueries = askDashQueries(datasetFor(config.slug), range);
+      const askQueries = askDashQueries(datasetFor(config.slug), range, traffic);
       const askIds = Object.keys(askQueries) as (keyof AskDashQueries)[];
       const askResults = await Promise.all(askIds.map((id) => runQuery(env, askQueries[id], log)));
       askIds.forEach((id, i) => (askPanels[id] = askResults[i]));
@@ -755,6 +806,7 @@ export async function handleDash(
     config,
     dashPath,
     range,
+    traffic,
     now,
     viewer: access.viewer || null,
     notice,

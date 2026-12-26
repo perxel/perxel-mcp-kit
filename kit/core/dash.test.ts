@@ -146,6 +146,53 @@ describe("dashQueries", () => {
   });
 });
 
+describe("own traffic", () => {
+  const FILTER = "blob11 != 'internal' AND blob5 != 'internal'";
+
+  it("is filtered out of every query unless all traffic is asked for", () => {
+    for (const sql of Object.values({ ...dashQueries("mcp_my_demo", "7d"), ...askDashQueries("mcp_my_demo", "7d") })) {
+      expect(sql).toContain(FILTER);
+    }
+    const all = { ...dashQueries("mcp_my_demo", "7d", "all"), ...askDashQueries("mcp_my_demo", "7d", "all") };
+    for (const sql of Object.values(all)) {
+      expect(sql).not.toContain("internal");
+      expect(validateQuery(sql, "mcp_my_demo")).toEqual({ ok: true });
+    }
+  });
+
+  it("is shown with ?traffic=all, with a link each way, and the new panels add up per input", async () => {
+    const { binding, seen } = fakeProxy((sql) => {
+      if (sql.includes("blob12 AS k")) return Response.json({ data: [{ k: "<app>", calls: "3" }] });
+      if (sql.includes("blob16 AS inputs")) {
+        return Response.json({
+          data: [
+            { tool: "search", inputs: "limit,query", calls: "5" },
+            { tool: "search", inputs: "query", calls: "2" },
+          ],
+        });
+      }
+      if (sql.includes("blob17 AS wrong")) {
+        return Response.json({ data: [{ tool: "search", status: "invalid_input", code: "invalid_params", wrong: "limit,query", calls: "1" }] });
+      }
+      return Response.json({ data: [] });
+    });
+    const env = { METRICS_PROXY: binding, DASH_PROXY_KEY: "k" } as unknown as Env;
+    const hidden = await (await handleDash(local("/dash/?range=24h"), env, config, "/dash", noLog, NOW)).text();
+    expect(seen.every((s) => s.sql.includes(FILTER))).toBe(true);
+    expect(hidden).toContain('href="/dash/?range=24h&amp;traffic=all">Show own traffic');
+    expect(hidden).toContain("&lt;app&gt;");
+    expect(hidden).toContain('<td><code>query</code></td><td class="n">7</td>');
+    expect(hidden).toContain("<td>limit, query</td>");
+    expect(hidden).not.toContain("<script");
+
+    seen.length = 0;
+    const all = await (await handleDash(local("/dash/?range=24h&traffic=all"), env, config, "/dash", noLog, NOW)).text();
+    expect(seen.some((s) => s.sql.includes("internal"))).toBe(false);
+    expect(all).toContain('href="/dash/?range=24h">Hide own traffic');
+    expect(all).toContain('href="/dash/?range=7d&amp;traffic=all"');
+  });
+});
+
 describe("askDashQueries", () => {
   it("returns askTimeline and askCost queries for the dataset", () => {
     const queries = askDashQueries("mcp_my_demo", "7d");
@@ -311,7 +358,7 @@ describe("handleDash", () => {
     const res = await handleDash(local("/dash/?range=24h"), env, config, "/dash", noLog, NOW);
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(seen).toHaveLength(9);
+    expect(seen).toHaveLength(11);
     expect(seen.every((s) => s.auth === "Bearer k-123")).toBe(true);
     expect(seen.every((s) => s.sql.includes("FROM mcp_my_demo") && s.sql.includes("INTERVAL '24' HOUR"))).toBe(true);
     expect(html).toContain("120"); // calls tile
