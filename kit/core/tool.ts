@@ -13,7 +13,7 @@ export interface ToolContext {
 }
 
 export interface ToolResult {
-  data: unknown; // becomes structuredContent + JSON text content
+  data: unknown; // becomes JSON text content, and structuredContent too when the tool has an outputSchema
   count?: number; // items returned, for metrics doubles[1]; omit when not a list
 }
 

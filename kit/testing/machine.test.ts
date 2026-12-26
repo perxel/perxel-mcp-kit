@@ -62,6 +62,13 @@ async function send(env: ReturnType<typeof gateTestEnv>["env"], token: string | 
   return { status: res.status, text, auth: res.headers.get("WWW-Authenticate") ?? "" };
 }
 
+/** The tool's data: the JSON in the result's text block. */
+function data(sse: string): unknown {
+  const line = sse.split("\n").find((l) => l.startsWith("data:"));
+  const msg = JSON.parse(line ? line.slice(5) : sse) as { result: { content: { text: string }[] } };
+  return JSON.parse(msg.result.content[0].text);
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("machine keys", () => {
@@ -69,7 +76,7 @@ describe("machine keys", () => {
     const { env, points } = gateTestEnv(TEST_PUBLIC_URL, { MACHINE_KEYS: keys(["private:read"]) });
     const res = await send(env, KEY);
     expect(res.status).toBe(200);
-    expect(res.text).toContain('"userId":"machine:hub","email":null,"scopes":["private:read"]');
+    expect(data(res.text)).toEqual({ userId: "machine:hub", email: null, scopes: ["private:read"] });
     expect(points).toHaveLength(1);
   });
 
@@ -102,7 +109,7 @@ describe("machine keys", () => {
       const { accessToken } = await mintToken(worker, env, { scope: "private:read" });
       const res = await send(env, accessToken);
       expect(res.status).toBe(200);
-      expect(res.text).toContain(`"email":"${TEST_ACCESS_EMAIL}"`);
+      expect(data(res.text)).toMatchObject({ email: TEST_ACCESS_EMAIL });
       // The person's token keeps its own scopes, not the machine's.
       expect((await send(env, accessToken, "change")).status).toBe(403);
     } finally {

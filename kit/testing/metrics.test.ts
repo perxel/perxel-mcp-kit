@@ -6,6 +6,7 @@ import { defineConfig, type McpConfig } from "../core/config.js";
 import type { Env } from "../core/env.js";
 import { defineTool, ToolError } from "../core/tool.js";
 import { createWorker } from "../core/worker.js";
+import { factsText } from "./eval.js";
 
 const searchTool = defineTool({
   name: "search_tool",
@@ -267,5 +268,40 @@ describe("METRICS_DETAIL", () => {
     expect(basic.points[0].blobs?.slice(11)).toEqual(["", "", "", "", "", "", ""]);
     expect(blob(basic.points[0], 11)).toBe("internal");
     expect(blob(basic.points[0], 2)).toBe("search_tool");
+  });
+});
+
+describe("a result is sent once", () => {
+  const plain = defineTool({
+    name: "plain_tool",
+    title: "Plain",
+    description: "Test.",
+    access: "public",
+    inputSchema: z.object({}),
+    async execute() {
+      return { data: { city: "Huế" } };
+    },
+  });
+  const typed = defineTool({ ...plain, name: "typed_tool", outputSchema: z.object({ city: z.string() }) });
+  const cfg = defineConfig({ ...base, tools: [plain, typed] });
+
+  async function result(name: string) {
+    const { env } = await envWith();
+    const { text } = await send({ env, config: cfg, body: call(name) });
+    const line = text.split("\n").find((l) => l.startsWith("data:"));
+    return (JSON.parse(line ? line.slice(5) : text) as { result: Record<string, unknown> }).result;
+  }
+
+  it("as text only, unless the tool declares an outputSchema", async () => {
+    const once = await result("plain_tool");
+    expect(once["content"]).toEqual([{ type: "text", text: '{"city":"Huế"}' }]);
+    expect(once).not.toHaveProperty("structuredContent");
+    const both = await result("typed_tool");
+    expect(both["structuredContent"]).toEqual({ city: "Huế" });
+    expect(both["content"]).toEqual([{ type: "text", text: '{"city":"Huế"}' }]);
+  });
+
+  it("and an eval fact still matches the text", () => {
+    expect(factsText({ content: [{ type: "text", text: '{"city":"Huế"}' }] })).toContain('"city":"Huế"');
   });
 });

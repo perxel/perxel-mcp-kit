@@ -80,7 +80,19 @@ async function callTool(url: string, tool: string, args: Record<string, unknown>
     error?: { message: string };
   };
   if (msg.error) throw new Error(`JSON-RPC error calling ${tool}: ${msg.error.message}`);
-  return JSON.stringify(msg.result);
+  return factsText(msg.result);
+}
+
+/**
+ * What a question's facts are searched in: the whole result, plus each text block as it is (a tool
+ * without an outputSchema sends its data as JSON text only, which is escaped inside the whole result).
+ */
+export function factsText(result: unknown): string {
+  const content = (result as { content?: unknown } | null | undefined)?.content;
+  const texts = Array.isArray(content)
+    ? content.flatMap((c) => (typeof (c as { text?: unknown })?.text === "string" ? [(c as { text: string }).text] : []))
+    : [];
+  return [JSON.stringify(result), ...texts].join("\n");
 }
 
 // ---------------------------------------------------------------------------

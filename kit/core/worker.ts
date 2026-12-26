@@ -88,8 +88,9 @@ export function buildServer(
           const result = await def.execute(args, toolCtx);
           hooks?.onFinish?.({ tool: def.name, status: "ok", code: "", count: result.count ?? -1 });
           const text = JSON.stringify(result.data);
-          // structuredContent must be an object on the wire; anything else goes out as text only.
-          return isRecord(result.data)
+          // Each result goes out once, as text. Only a tool that declares an outputSchema also sends
+          // structuredContent, which that needs (and which must be an object on the wire).
+          return def.outputSchema && isRecord(result.data)
             ? { content: [{ type: "text" as const, text }], structuredContent: result.data }
             : { content: [{ type: "text" as const, text }] };
         } catch (err) {
