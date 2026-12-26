@@ -84,6 +84,8 @@ export function unauthorizedResponse(publicUrl: string, scopes: string[]): Respo
 export interface GateCall {
   name: string;
   id: unknown;
+  /** `params.arguments` as sent (body calls only). Only its key names are ever recorded. */
+  args?: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -97,7 +99,7 @@ export function gateCallsFromBody(body: unknown): GateCall[] {
   for (const m of msgs) {
     if (!isRecord(m) || m["method"] !== "tools/call" || !isRecord(m["params"])) continue;
     if (typeof m["params"]["name"] !== "string") continue;
-    out.push({ name: m["params"]["name"] as string, id: (m["id"] ?? null) as unknown });
+    out.push({ name: m["params"]["name"] as string, id: (m["id"] ?? null) as unknown, args: m["params"]["arguments"] });
   }
   return out;
 }

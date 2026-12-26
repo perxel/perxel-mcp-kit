@@ -18,7 +18,17 @@ import type { McpConfig } from "./config.js";
 import { dashPathFor, handleDash, isDashPath } from "./dash.js";
 import { renderDocsPage } from "./docs-page.js";
 import type { Env } from "./env.js";
-import { appFor, metaValue, trafficFor } from "./request-facts.js";
+import {
+  appFor,
+  inputNames,
+  metaValue,
+  protocolVersionFor,
+  refusedInputs,
+  requestTraceId,
+  rpcErrorCodes,
+  schemaNames,
+  trafficFor,
+} from "./request-facts.js";
 import { machineFor, traceIdOf, type Machine } from "./machine.js";
 import {
   buildProvider,
@@ -42,6 +52,8 @@ export interface ToolFinish {
   status: Extract<MetricStatus, "ok" | "error" | "invalid_input">;
   code: string;
   count: number;
+  /** Inputs the tool itself refused (`ToolError` `bad_input`). */
+  inputs?: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -83,7 +95,7 @@ export function buildServer(
         } catch (err) {
           if (err instanceof ToolError) {
             const status = err.code === "bad_input" ? "invalid_input" as const : "error" as const;
-            hooks?.onFinish?.({ tool: def.name, status, code: err.code, count: -1 });
+            hooks?.onFinish?.({ tool: def.name, status, code: err.code, count: -1, inputs: err.inputs });
             return { content: [{ type: "text" as const, text: err.message }], isError: true };
           }
           toolCtx.log("tool.internal_error", { tool: def.name, stack: err instanceof Error ? err.stack : String(err) });
@@ -113,10 +125,11 @@ function json(status: number, body: unknown, headers?: HeadersInit): Response {
   return Response.json(body, { status, headers });
 }
 
-/** True when the body (one message or a batch) asks for `tools/list`. */
-function asksToolsList(body: unknown): boolean {
+/** The id of the `tools/list` request in the body (one message or a batch), undefined when there is none. */
+function toolsListId(body: unknown): unknown {
   const msgs = Array.isArray(body) ? body : [body];
-  return msgs.some((m) => isRecord(m) && m["method"] === "tools/list");
+  const found = msgs.find((m) => isRecord(m) && m["method"] === "tools/list");
+  return isRecord(found) ? (found["id"] ?? null) : undefined;
 }
 
 /** Source status for /health (phase 2 passes real static-source statuses here). */
@@ -196,6 +209,8 @@ async function reqFacts(
   const name = isRecord(info) && typeof info["name"] === "string" ? info["name"] : undefined;
   return {
     ...appFor(body, request),
+    protocolVersion: protocolVersionFor(body, request),
+    traceId: requestTraceId(body, request) ?? "",
     client: clientFamily(ip, name, request.headers.get("user-agent") ?? undefined),
     country: (request as unknown as { cf?: { country?: string } }).cf?.country ?? "",
     callerKey: await callerKeyFor(env.IP_HASH_SALT, userId, ip).catch(() => ""),
@@ -223,18 +238,16 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
   // Read the body for its size only on a tools/call: that response ends. A
   // stream that stays open (2026-07-28 `subscriptions/listen`) would never
   // end, so reading it would hold the response back until the client gives up.
-  const bytes = calls.length > 0
-    ? await res
-      .clone()
-      .text()
-      .then((t) => new TextEncoder().encode(t).length)
-      .catch(() => -1)
-    : -1;
+  const answer = calls.length > 0
+    ? await res.clone().text().catch(() => null)
+    : null;
+  const bytes = answer === null ? -1 : new TextEncoder().encode(answer).length;
   const latencyMs = Date.now() - t0;
 
   if (calls.length > 0) {
     const facts = await reqFacts(config, env, request, body, ip, userId);
     const remaining = [...finishes];
+    const rpcCode = rpcErrorCodes(answer ?? "");
     ctx.waitUntil(
       (async () => {
         for (const call of calls) {
@@ -244,13 +257,22 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
           // The asked-for name goes to Workers Logs only (never the metrics
           // row), so we can see what clients expect; capped, printable only.
           if (!tool) log("unknown_tool", { name: call.name.replace(/[^\x20-\x7e]/g, "?").slice(0, 64) });
+          const status = finish ? finish.status : tool ? "invalid_input" : "error";
+          const invalidInputs = status !== "invalid_input" || !tool
+            ? []
+            : finish
+              ? schemaNames(tool, finish.inputs ?? [])
+              : await refusedInputs(tool, call.args);
           recordToolCall(env, {
             ...facts,
+            inputs: inputNames(tool, call.args),
+            invalidInputs,
+            rpcCode: rpcCode(call.id),
             slug: config.slug,
             tool: tool ? tool.name : "unknown",
             // The SDK answers isError without running execute on a schema
             // failure (invalid_input) or an unknown tool (error).
-            status: finish ? finish.status : tool ? "invalid_input" : "error",
+            status,
             code: finish ? finish.code : tool ? "invalid_params" : "method_not_found",
             access: tool ? tool.access : "public",
             auth: metricAuth,
@@ -263,11 +285,15 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
       })(),
     );
   }
-  if (asksToolsList(body)) {
+  const listId = toolsListId(body);
+  if (listId !== undefined) {
+    // Read off the response's path: only the row waits for it.
+    const listAnswer = answer !== null ? Promise.resolve(answer) : res.clone().text().catch(() => "");
     const facts = await reqFacts(config, env, request, body, ip, userId);
     ctx.waitUntil(
-      Promise.resolve().then(() =>
+      listAnswer.then((text) =>
         recordToolsList(env, {
+          rpcCode: rpcErrorCodes(text)(listId),
           ...facts,
           slug: config.slug,
           status: res.ok ? "ok" : "error",
@@ -313,7 +339,8 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
     const url = new URL(request.url);
     const path = url.pathname;
     const requestId = crypto.randomUUID();
-    const traceId = traceIdOf(request.headers.get("traceparent"));
+    // Replaced once a /mcp body is read: its `_meta.traceparent` wins over the header.
+    let traceId = traceIdOf(request.headers.get("traceparent"));
     const log = (event: string, fields?: Record<string, unknown>) =>
       console.log(JSON.stringify({ requestId, ...(traceId ? { traceId } : {}), event, ...fields }));
     const publicUrl = (env.MCP_PUBLIC_URL as string | undefined) ?? `http://${url.host}`;
@@ -360,6 +387,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
                   ...facts,
                   slug: config.slug,
                   tool: tool ? tool.name : "unknown",
+                  inputs: inputNames(tool, call.args),
                   status: "forbidden",
                   code: "insufficient_scope",
                   access: tool ? tool.access : "public",
@@ -426,6 +454,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
           body = null;
         }
       }
+      traceId = requestTraceId(body, request);
       // Body parse wins; the 2026 headers are the fallback (e.g. a tools/list
       // body carrying a tools/call header never happens, but be liberal).
       const bodyCalls = request.method === "POST" ? gateCallsFromBody(body) : [];
@@ -450,6 +479,8 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
                 callerKey: decision.callerKey ?? "",
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
+                inputs: inputNames(tool, call.args),
+                rpcCode: -32000,
                 status: "rate_limited",
                 code: "",
                 access: tool ? tool.access : "public",
@@ -493,6 +524,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
                 ...facts,
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
+                inputs: inputNames(tool, call.args),
                 status: "unauthorized",
                 code: "",
                 access: tool ? tool.access : "public",
@@ -533,6 +565,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
                 ...facts,
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
+                inputs: inputNames(tool, call.args),
                 status: "unauthorized",
                 code: "invalid_token",
                 access: tool ? tool.access : "public",

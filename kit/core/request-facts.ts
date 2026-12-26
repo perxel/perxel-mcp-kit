@@ -1,10 +1,11 @@
 /** What the metrics row reads from one request. Nothing here changes how the request is served. */
-import { CLIENT_INFO_META_KEY } from "@modelcontextprotocol/server";
+import { CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from "@modelcontextprotocol/server";
 import { sha256Hex } from "./caller.js";
 import type { McpConfig } from "./config.js";
 import type { Env } from "./env.js";
-import { same } from "./machine.js";
+import { same, traceIdOf } from "./machine.js";
 import type { Traffic } from "./metrics.js";
+import type { ToolDef } from "./tool.js";
 
 /** The header that marks the operator's own calls. Its value is compared, never stored or logged. */
 export const INTERNAL_KEY_HEADER = "X-Api-Key";
@@ -67,4 +68,63 @@ export function appFor(body: unknown, request: Request): { clientName: string; c
   const hidden = privateValues(request);
   const clientName = cleanApp(name, 40, hidden);
   return { clientName: IPV4_RE.test(clientName) ? "" : clientName, clientVersion: cleanApp(version, 20, hidden) };
+}
+
+/** The protocol revision from the request's `_meta`, else the `MCP-Protocol-Version` header. */
+export function protocolVersionFor(body: unknown, request: Request): string {
+  const value = metaValue(body, PROTOCOL_VERSION_META_KEY) ?? request.headers.get("MCP-Protocol-Version");
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "";
+}
+
+/** The trace id: `params._meta.traceparent` (where OpenTelemetry puts it for MCP), else the HTTP header. */
+export function requestTraceId(body: unknown, request: Request): string | null {
+  const meta = metaValue(body, "traceparent");
+  return traceIdOf(typeof meta === "string" ? meta : null) ?? traceIdOf(request.headers.get("traceparent"));
+}
+
+/** Stands for any input the tool's schema doesn't have: a caller's own key never reaches a row. */
+export const UNKNOWN_INPUT = "_unknown";
+
+const inSchema = (tool: ToolDef, name: string) => Object.hasOwn(tool.inputSchema.shape, name);
+
+/** Names of the inputs a call sent, limited to the tool's own schema. */
+export function inputNames(tool: ToolDef | undefined, args: unknown): string[] {
+  if (!tool || !isRecord(args)) return [];
+  return Object.keys(args).map((k) => (inSchema(tool, k) ? k : UNKNOWN_INPUT));
+}
+
+/** Names a tool gave for its own `bad_input`, limited to its schema. */
+export function schemaNames(tool: ToolDef | undefined, names: string[]): string[] {
+  return tool ? names.filter((n) => inSchema(tool, n)) : [];
+}
+
+/** The inputs a refused call got wrong, found by parsing the arguments with the tool's schema again. */
+export async function refusedInputs(tool: ToolDef, args: unknown): Promise<string[]> {
+  try {
+    const parsed = await tool.inputSchema.safeParseAsync(args ?? {});
+    if (parsed.success) return [];
+    const failed = parsed.error.issues.map((issue) => String(issue.path[0] ?? ""));
+    return [...schemaNames(tool, failed), ...inputNames(tool, args).filter((n) => n === UNKNOWN_INPUT)];
+  } catch {
+    return [];
+  }
+}
+
+/** JSON-RPC error codes in a response body (JSON or SSE), by the id of the request they answer. */
+export function rpcErrorCodes(text: string): (id: unknown) => number | undefined {
+  const codes = new Map<string, number>();
+  const data = text.split("\n").filter((l) => l.startsWith("data:"));
+  for (const chunk of data.length > 0 ? data.map((l) => l.slice(5)) : [text]) {
+    try {
+      const parsed: unknown = JSON.parse(chunk);
+      for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (!isRecord(m) || !isRecord(m["error"]) || !Number.isInteger(m["error"]["code"])) continue;
+        codes.set(JSON.stringify(m["id"] ?? null), m["error"]["code"] as number);
+      }
+    } catch {
+      // not JSON: no code
+    }
+  }
+  // An error with a null id refuses the request as a whole.
+  return (id) => codes.get(JSON.stringify(id ?? null)) ?? codes.get("null");
 }

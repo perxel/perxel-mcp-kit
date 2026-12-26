@@ -1,6 +1,7 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import type { McpConfig } from "../core/config.js";
+import { inputNames, schemaNames } from "../core/request-facts.js";
 import { recordToolCall, type RowExtras } from "../core/metrics.js";
 import { ToolError, type ToolContext, type ToolDef } from "../core/tool.js";
 import type { AskAction, AskLocale } from "./config.js";
@@ -139,6 +140,7 @@ export function buildAskTools(opts: AskToolsOptions): ToolSet {
         let status: "ok" | "error" | "invalid_input" = "ok";
         let code = "";
         let count = -1;
+        let invalidInputs: string[] = [];
         try {
           const result = await def.execute(args, anonCtx);
           count = result.count ?? -1;
@@ -154,6 +156,7 @@ export function buildAskTools(opts: AskToolsOptions): ToolSet {
           if (err instanceof ToolError) {
             status = err.code === "bad_input" ? "invalid_input" : "error";
             code = err.code;
+            if (status === "invalid_input") invalidInputs = schemaNames(def, err.inputs);
             onTool?.({ name: def.name });
             return { error: err.message };
           }
@@ -165,6 +168,8 @@ export function buildAskTools(opts: AskToolsOptions): ToolSet {
         } finally {
           recordToolCall(ctx.env, {
             ...metrics,
+            inputs: inputNames(def, input),
+            invalidInputs,
             slug: config.slug,
             tool: def.name,
             status,

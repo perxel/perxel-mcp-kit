@@ -13,6 +13,16 @@ export interface RowExtras {
   /** The calling app's name and version, already cleaned (request-facts.ts). */
   clientName?: string;
   clientVersion?: string;
+  /** MCP protocol revision, `YYYY-MM-DD`. */
+  protocolVersion?: string;
+  /** The caller's W3C trace id. */
+  traceId?: string;
+  /** Names of the inputs sent, never their values: only names of the tool's own schema, or `_unknown`. */
+  inputs?: string[];
+  /** Names of the inputs that were wrong. */
+  invalidInputs?: string[];
+  /** The JSON-RPC error code, when the answer is one. */
+  rpcCode?: number;
 }
 
 export interface MetricRow extends RowExtras {
@@ -52,6 +62,10 @@ export const ASK_TURN_TOOL = "ask.turn";
  */
 export const TOOLS_LIST_ROW = "tools.list";
 
+function nameList(names: string[] | undefined): string {
+  return [...new Set(names ?? [])].sort().join(",");
+}
+
 /** One Analytics Engine row, before it is laid out in columns (STANDARD.md, "Metrics row"). */
 export interface Row extends RowExtras {
   callerKey: string;
@@ -83,6 +97,11 @@ export function writeRow(env: Env, row: Row): void {
         row.traffic ?? "external",
         row.clientName ?? "",
         row.clientVersion ?? "",
+        row.protocolVersion ?? "",
+        row.traceId ?? "",
+        nameList(row.inputs),
+        nameList(row.invalidInputs),
+        row.rpcCode === undefined ? "" : String(row.rpcCode),
       ],
       doubles: row.doubles,
     });

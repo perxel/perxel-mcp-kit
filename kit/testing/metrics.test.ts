@@ -4,7 +4,7 @@ import { z } from "zod";
 import { sha256Hex } from "../core/caller.js";
 import { defineConfig, type McpConfig } from "../core/config.js";
 import type { Env } from "../core/env.js";
-import { defineTool } from "../core/tool.js";
+import { defineTool, ToolError } from "../core/tool.js";
 import { createWorker } from "../core/worker.js";
 
 const searchTool = defineTool({
@@ -30,13 +30,24 @@ const secretTool = defineTool({
   },
 });
 
+const pickyTool = defineTool({
+  name: "picky_tool",
+  title: "Picky",
+  description: "Test.",
+  access: "public",
+  inputSchema: z.object({ city: z.string().optional(), day: z.string().optional() }),
+  async execute() {
+    throw new ToolError("bad_input", "Unknown city", { inputs: ["city", "typed by a caller"] });
+  },
+});
+
 const base = {
   slug: "example",
   name: "Example MCP",
   version: "0.1.0",
   description: "Test config.",
   scopes: { "private:read": "Read" },
-  tools: [searchTool, secretTool],
+  tools: [searchTool, secretTool, pickyTool],
   docs: { contact: "hello@example.com" },
 };
 const config = defineConfig(base);
@@ -175,5 +186,68 @@ describe("blob12, blob13: the calling app", () => {
     expect(await app({ headers: { "X-Api-Key": KEY }, body: call("search_tool", {}, info(KEY, KEY)) })).toEqual(["", ""]);
     expect(await app({ headers: { "user-agent": "me@example.com/1.0" } })).toEqual(["", "1.0"]);
     expect(await app({ body: call("search_tool", {}, info(42, {})) })).not.toBeNull();
+  });
+});
+
+describe("blob14, blob15: protocol version and trace id", () => {
+  const TRACE = "0af7651916cd43dd8448eb211c80319c";
+  const OTHER = "1bf7651916cd43dd8448eb211c80319d";
+  const parent = (id: string) => `00-${id}-b7ad6b7169203331-01`;
+
+  it("reads the version from the header, only in the date form", async () => {
+    const { env, points } = await envWith();
+    await send({ env, headers: { "MCP-Protocol-Version": "2025-06-18" } });
+    await send({ env, headers: { "MCP-Protocol-Version": "me@example.com" } });
+    expect(points.map((p) => blob(p, 14))).toEqual(["2025-06-18", ""]);
+  });
+
+  it("prefers _meta.traceparent to the header, and logs the same id", async () => {
+    const { env, points } = await envWith();
+    const out = await send({ env, headers: { traceparent: parent(OTHER) }, body: call("search_tool", {}, { traceparent: parent(TRACE) }) });
+    expect(blob(points[0], 15)).toBe(TRACE);
+    expect(out.lines.join("\n")).toContain(TRACE);
+    expect(out.lines.join("\n")).not.toContain(OTHER);
+    await send({ env, headers: { traceparent: parent(OTHER) } });
+    await send({ env, headers: { traceparent: "me@example.com" } });
+    expect(points.slice(1).map((p) => blob(p, 15))).toEqual([OTHER, ""]);
+  });
+});
+
+describe("blob16, blob17, blob18: inputs and the JSON-RPC error code", () => {
+  const row = async (body: unknown, headers?: Record<string, string>) => {
+    const { env, points } = await envWith();
+    const out = await send({ env, body, headers });
+    return { points, inputs: blob(points[0], 16), wrong: blob(points[0], 17), rpc: blob(points[0], 18), status: blob(points[0], 3), text: out.text };
+  };
+
+  it("names the inputs used, sorted, never their values", async () => {
+    const out = await row(call("search_tool", { query: "me@example.com", limit: 3 }));
+    expect(out).toMatchObject({ status: "ok", inputs: "limit,query", wrong: "", rpc: "" });
+    expect(JSON.stringify(out.points)).not.toContain("me@example.com");
+  });
+
+  it("writes a name outside the schema as _unknown", async () => {
+    const out = await row(call("search_tool", { "me@example.com": 1, "203.0.113.7": 2, query: "x", ["k".repeat(500)]: 3 }));
+    expect(out.inputs).toBe("_unknown,query");
+    expect(JSON.stringify(out.points)).not.toMatch(/me@example|203\.0\.113|kkkk/);
+  });
+
+  it("names the inputs that failed the schema", async () => {
+    const out = await row(call("search_tool", { query: 5, limit: 99, secret: "hunter2" }));
+    expect(out).toMatchObject({ status: "invalid_input", inputs: "_unknown,limit,query", wrong: "_unknown,limit,query" });
+    expect(JSON.stringify(out.points)).not.toContain("hunter2");
+  });
+
+  it("names the inputs a tool refused itself, from its schema only", async () => {
+    const out = await row(call("picky_tool", { city: "Atlantis", day: "today" }));
+    expect(out).toMatchObject({ status: "invalid_input", inputs: "city,day", wrong: "city" });
+  });
+
+  it("records the JSON-RPC error code of an unknown tool and of a rate limit", async () => {
+    const out = await row(call("no_such_tool", { query: "x" }));
+    expect(out).toMatchObject({ status: "error", inputs: "", rpc: "-32602" });
+    const limited = await envWith({ RATE_LIMITER: { limit: async () => ({ success: false }) } });
+    await send({ env: limited.env, body: call("search_tool", { query: "x" }) });
+    expect([blob(limited.points[0], 16), blob(limited.points[0], 18)]).toEqual(["query", "-32000"]);
   });
 });
