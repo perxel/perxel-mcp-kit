@@ -60,7 +60,7 @@ Every MCP built from this kit follows this checklist. The kit enforces it; clone
 
 ## Metrics row
 
-One `writeDataPoint` per `tools/call` (not per `tools/list`), written in `ctx.waitUntil`, never failing the request.
+One `writeDataPoint` per `tools/call` (`tools/list` and Ask turns add their own rows, below), written in `ctx.waitUntil`, never failing the request.
 
 | Field | Content |
 |---|---|
