@@ -251,3 +251,21 @@ describe("blob16, blob17, blob18: inputs and the JSON-RPC error code", () => {
     expect([blob(limited.points[0], 16), blob(limited.points[0], 18)]).toEqual(["query", "-32000"]);
   });
 });
+
+describe("METRICS_DETAIL", () => {
+  it("basic leaves blob12 to blob18 empty and keeps blob11", async () => {
+    const sent = {
+      headers: { "X-Api-Key": KEY, "user-agent": "some-tool/1", "MCP-Protocol-Version": "2025-06-18", traceparent: `00-${"a".repeat(32)}-${"b".repeat(16)}-01` },
+      body: call("search_tool", { query: 5 }),
+    };
+    const full = await envWith();
+    await send({ env: full.env, ...sent });
+    expect([12, 13, 14, 15, 16, 17].map((n) => blob(full.points[0], n)).every(Boolean)).toBe(true);
+    const basic = await envWith({ METRICS_DETAIL: "basic" });
+    await send({ env: basic.env, ...sent });
+    expect(basic.points[0].blobs).toHaveLength(18);
+    expect(basic.points[0].blobs?.slice(11)).toEqual(["", "", "", "", "", "", ""]);
+    expect(blob(basic.points[0], 11)).toBe("internal");
+    expect(blob(basic.points[0], 2)).toBe("search_tool");
+  });
+});

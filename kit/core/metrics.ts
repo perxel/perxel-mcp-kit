@@ -90,18 +90,23 @@ export function writeRow(env: Env, row: Row): void {
   const analytics = env.METRICS;
   if (!analytics) return;
   try {
+    // `basic` leaves the detail columns (`blobs[11]` to `blobs[17]`) empty; traffic stays.
+    const full = String(env.METRICS_DETAIL ?? "").trim().toLowerCase() !== "basic";
+    const detail = [
+      row.clientName ?? "",
+      row.clientVersion ?? "",
+      row.protocolVersion ?? "",
+      row.traceId ?? "",
+      nameList(row.inputs),
+      nameList(row.invalidInputs),
+      row.rpcCode === undefined ? "" : String(row.rpcCode),
+    ];
     analytics.writeDataPoint({
       indexes: [row.callerKey],
       blobs: [
         row.slug, row.tool, row.status, row.code, row.client, row.access, row.auth, row.country, row.era, KIT_VERSION,
         row.traffic ?? "external",
-        row.clientName ?? "",
-        row.clientVersion ?? "",
-        row.protocolVersion ?? "",
-        row.traceId ?? "",
-        nameList(row.inputs),
-        nameList(row.invalidInputs),
-        row.rpcCode === undefined ? "" : String(row.rpcCode),
+        ...(full ? detail : detail.map(() => "")),
       ],
       doubles: row.doubles,
     });

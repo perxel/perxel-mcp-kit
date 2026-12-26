@@ -17,6 +17,9 @@ export interface Env {
   MACHINE_KEYS?: string;
   /** Secret, optional: SHA-256 (hex) of the key that marks the operator's own calls (`X-Api-Key`). */
   INTERNAL_KEY_SHA256?: string;
+  /** Var, optional: "full" (default) or "basic", which leaves the app name and version, protocol, trace id, input
+   * names and JSON-RPC code out of the metrics rows. */
+  METRICS_DETAIL?: string;
   ACCESS_CLIENT_ID?: string;
   ACCESS_CLIENT_SECRET?: string;
   ACCESS_TOKEN_URL?: string;
