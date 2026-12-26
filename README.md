@@ -394,6 +394,35 @@ The program sends `Authorization: Bearer <key>`. Its calls carry `userId: "machi
 email** (check any tool that needs one) and only the listed scopes. Limits, scopes and metrics apply as
 for a person. Without the secret nothing changes. Removing the name from the secret ends the key.
 
+## Your own traffic, and what a row holds
+
+Metrics rows (`STANDARD.md`, "Metrics row") tell your own calls from outside use, and the dashboard
+hides yours until you click "Show own traffic".
+
+- An MCP only you use: set `traffic: "internal"` in `mcp.config.ts`.
+- Any other: give your own clients a key in the `X-Api-Key` header. The Worker holds only its hash,
+  in the secret `INTERNAL_KEY_SHA256`. One key can serve all your MCPs.
+
+```
+openssl rand -hex 32               # the key; keep it outside the repo
+printf %s "$KEY" | shasum -a 256   # this goes in the secret
+pnpm exec wrangler secret put INTERNAL_KEY_SHA256 -c wrangler.mcp.jsonc
+```
+
+The key only labels a row. It skips no rate limit, scope or sign-in, and it is never logged. Never
+send it to a host that isn't your own MCP.
+
+- **Claude.ai:** add the connector with the same URL and, under its request headers, `X-Api-Key` with
+  the key as the value. A saved header can't be edited: remove the connector and add it again.
+- **Claude Code:** `claude mcp add --transport http <name> https://<host>/mcp --header "X-Api-Key: $KEY"`.
+- **`pnpm eval`** sends it from `MCP_INTERNAL_KEY`, or from the `MCP_INTERNAL_KEY=...` line of the file
+  `MCP_INTERNAL_KEY_FILE` (default `~/.config/perxel-mcp/internal.env`), only to the host in this repo's
+  `MCP_PUBLIC_URL` or to localhost.
+
+A row also holds the calling app's name and version, the protocol version, the trace id, the names
+(never the values) of the inputs used and refused, and the JSON-RPC error code. If your privacy text
+doesn't cover these, set the var `METRICS_DETAIL` to `basic` to leave them empty.
+
 ## Public dashboard demo
 
 By default `/dash` is private (Access, above). To show it off as a live demo

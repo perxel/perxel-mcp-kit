@@ -28,6 +28,9 @@
     // Optional public demo: "true" serves /dash with no sign-in (metrics become
     // world-readable). Also delete the /dash Access app. README "Public dashboard demo".
     // "DASH_PUBLIC": "true",
+    // "basic" leaves app name and version, protocol, trace id, input names and error code out of the
+    // metrics rows (README "Your own traffic, and what a row holds").
+    // "METRICS_DETAIL": "basic",
     // Access team domain (Zero Trust → Settings → Custom Pages / team name),
     // e.g. "your-team.cloudflareaccess.com". Shared by every MCP in the account.
     "DASH_ACCESS_TEAM": "<paste: <team>.cloudflareaccess.com>",
@@ -39,6 +42,7 @@
   //   IP_HASH_SALT, COOKIE_ENCRYPTION_KEY: random strings (`openssl rand -hex 32`)
   //   ACCESS_CLIENT_ID, ACCESS_CLIENT_SECRET, ACCESS_TOKEN_URL,
   //     ACCESS_AUTHORIZATION_URL, ACCESS_JWKS_URL: from the Access for SaaS (OIDC) app
+  //   INTERNAL_KEY_SHA256 (optional): SHA-256 of the key that marks your own calls (X-Api-Key)
   //   DASH_PROXY_KEY: this MCP's metrics-proxy key (its SHA-256 goes in the proxy's PROXY_KEYS)
 
   // KV ids are placeholders: run `wrangler kv namespace create OAUTH_KV`
