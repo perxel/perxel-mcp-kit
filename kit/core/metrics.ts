@@ -41,6 +41,40 @@ export const ASK_TURN_TOOL = "ask.turn";
  */
 export const TOOLS_LIST_ROW = "tools.list";
 
+/** One Analytics Engine row, before it is laid out in columns (STANDARD.md, "Metrics row"). */
+export interface Row {
+  callerKey: string;
+  slug: string;
+  tool: string;
+  status: MetricStatus;
+  code: string;
+  client: ClientFamily | "ask";
+  access: "public" | "private";
+  auth: "anon" | "user";
+  country: string;
+  era: "modern" | "legacy";
+  doubles: number[];
+}
+
+/**
+ * The only place a row is written (another sink would be added here). Never
+ * throws and never fails the request; no personal data in the row. Columns are
+ * positional: never move one, only add at the end.
+ */
+export function writeRow(env: Env, row: Row): void {
+  const analytics = env.METRICS;
+  if (!analytics) return;
+  try {
+    analytics.writeDataPoint({
+      indexes: [row.callerKey],
+      blobs: [row.slug, row.tool, row.status, row.code, row.client, row.access, row.auth, row.country, row.era, KIT_VERSION],
+      doubles: row.doubles,
+    });
+  } catch {
+    // A metrics failure must never fail the request.
+  }
+}
+
 export interface ToolsListRow {
   callerKey: string;
   slug: string;
@@ -53,19 +87,9 @@ export interface ToolsListRow {
   latencyMs: number;
 }
 
-/** Never throws and never fails the request; no personal data in the row. */
 export function recordToolsList(env: Env, row: ToolsListRow): void {
-  const analytics = env.METRICS;
-  if (!analytics) return;
-  try {
-    analytics.writeDataPoint({
-      indexes: [row.callerKey],
-      blobs: [row.slug, TOOLS_LIST_ROW, row.status, row.code, row.client, "public", row.auth, row.country, row.era, KIT_VERSION],
-      doubles: [row.latencyMs, -1, -1],
-    });
-  } catch {
-    // A metrics failure must never fail the request.
-  }
+  const { latencyMs, ...rest } = row;
+  writeRow(env, { ...rest, tool: TOOLS_LIST_ROW, access: "public", doubles: [latencyMs, -1, -1] });
 }
 
 export interface AskTurnRow {
@@ -91,54 +115,33 @@ export interface AskTurnRow {
 }
 
 export function recordAskTurn(env: Env, row: AskTurnRow): void {
-  const analytics = env.METRICS;
-  if (!analytics) return;
-  try {
-    analytics.writeDataPoint({
-      indexes: [row.callerKey],
-      blobs: [row.slug, ASK_TURN_TOOL, row.status, row.code, "ask", "public", "anon", row.country, "modern", KIT_VERSION],
-      doubles: [
-        row.latencyMs,
-        row.toolCalls,
-        row.costMicroUsd,
-        row.tokensOut,
-        row.firstTextMs ?? -1,
-        row.preModelMs ?? -1,
-        row.modelSteps ?? 0,
-        row.modelMs ?? -1,
-        row.toolMs ?? -1,
-      ],
-    });
-  } catch {
-    // Never fail the answer over metrics.
-  }
+  writeRow(env, {
+    callerKey: row.callerKey,
+    slug: row.slug,
+    tool: ASK_TURN_TOOL,
+    status: row.status,
+    code: row.code,
+    client: "ask",
+    access: "public",
+    auth: "anon",
+    country: row.country,
+    era: "modern",
+    doubles: [
+      row.latencyMs,
+      row.toolCalls,
+      row.costMicroUsd,
+      row.tokensOut,
+      row.firstTextMs ?? -1,
+      row.preModelMs ?? -1,
+      row.modelSteps ?? 0,
+      row.modelMs ?? -1,
+      row.toolMs ?? -1,
+    ],
+  });
 }
 
-/**
- * One row per `tools/call` (section 3.6). Never throws and never fails the
- * request: no tool arguments, emails, raw IPs, user ids, or tokens in the row.
- */
+/** One row per `tools/call`: no tool arguments, emails, raw IPs, user ids, or tokens in it. */
 export function recordToolCall(env: Env, row: MetricRow): void {
-  const analytics = env.METRICS;
-  if (!analytics) return;
-  try {
-    analytics.writeDataPoint({
-      indexes: [row.callerKey],
-      blobs: [
-        row.slug,
-        row.tool,
-        row.status,
-        row.code,
-        row.client,
-        row.access,
-        row.auth,
-        row.country,
-        row.era,
-        KIT_VERSION,
-      ],
-      doubles: [row.latencyMs, row.count, row.bytes],
-    });
-  } catch {
-    // A metrics failure must never fail the tool call.
-  }
+  const { latencyMs, count, bytes, ...rest } = row;
+  writeRow(env, { ...rest, doubles: [latencyMs, count, bytes] });
 }
