@@ -305,3 +305,57 @@ describe("a result is sent once", () => {
     expect(factsText({ content: [{ type: "text", text: '{"city":"Huế"}' }] })).toContain('"city":"Huế"');
   });
 });
+
+describe("nothing private reaches a row or a log line", () => {
+  const EMAIL = "someone@example.com";
+  const SECRET = "typed-secret-value";
+  const TOKEN = "bearer-token-value-123456";
+  const headers = {
+    "user-agent": `${EMAIL}/${IP}`,
+    "X-Api-Key": KEY,
+    "MCP-Protocol-Version": SECRET,
+    traceparent: SECRET,
+    "x-custom": SECRET,
+    cookie: `session=${SECRET}`,
+  };
+  const meta = { "io.modelcontextprotocol/clientInfo": { name: EMAIL, version: TOKEN }, traceparent: SECRET };
+  const args = { query: SECRET, limit: EMAIL, [EMAIL]: IP, [SECRET]: SECRET };
+
+  it("on a served call, a refusal, a 401, a 429 and a tool list read", async () => {
+    const open = await envWith();
+    const logs: string[] = [];
+    const run = async (sent: Omit<Sent, "env">, env = open.env) => logs.push(...(await send({ env, ...sent })).lines);
+    await run({ headers, body: call("search_tool", { query: SECRET }, meta) });
+    await run({ headers, body: call("search_tool", args, meta) });
+    await run({ headers, body: call("secret_tool", args, meta) });
+    await run({ headers: { ...headers, Authorization: `Bearer ${TOKEN}` }, body: call("search_tool", args, meta) });
+    await run({ headers, body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} } });
+    const limited = await envWith({ RATE_LIMITER: { limit: async () => ({ success: false }) } });
+    await run({ headers, body: call("search_tool", args, meta) }, limited.env);
+
+    const points = [...open.points, ...limited.points];
+    expect(points.length).toBeGreaterThanOrEqual(5);
+    for (const point of points) expect(point.blobs).toHaveLength(18);
+    const rows = JSON.stringify(points);
+    for (const value of [EMAIL, SECRET, TOKEN, KEY, IP]) expect(rows).not.toContain(value);
+    for (const value of [SECRET, TOKEN, KEY, IP]) expect(logs.join("\n")).not.toContain(value);
+  });
+});
+
+describe("a 2026-07-28 client", () => {
+  it("has its protocol version and clientInfo read from _meta", async () => {
+    const { env, points } = await envWith();
+    const meta = {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities": {},
+      "io.modelcontextprotocol/clientInfo": { name: "new-client", version: "5.0" },
+    };
+    const out = await send({
+      env,
+      headers: { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "search_tool" },
+      body: call("search_tool", { query: "x" }, meta),
+    });
+    expect(out.res.status).toBe(200);
+    expect([3, 9, 12, 13, 14, 16].map((n) => blob(points[0], n))).toEqual(["ok", "modern", "new-client", "5.0", "2026-07-28", "query"]);
+  });
+});

@@ -87,6 +87,14 @@ describe("ask tools", () => {
     expect(JSON.stringify(rows[0])).toContain('"ask"');
   });
 
+  it("records the input names the model sent, never their values", async () => {
+    const { tools, rows } = setup();
+    await tools["search_content"].execute!({ query: "a private question", "me@example.com": 1 }, opts);
+    const row = rows[0] as { blobs: string[] };
+    expect(row.blobs[15]).toBe("_unknown,query");
+    expect(JSON.stringify(row)).not.toMatch(/private question|me@example/);
+  });
+
   it("returns tool errors to the model instead of throwing", async () => {
     const { tools } = setup();
     expect(await tools["search_content"].execute!({ query: "boom" }, opts)).toEqual({ error: "nothing" });
