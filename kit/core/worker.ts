@@ -18,6 +18,7 @@ import type { McpConfig } from "./config.js";
 import { dashPathFor, handleDash, isDashPath } from "./dash.js";
 import { renderDocsPage } from "./docs-page.js";
 import type { Env } from "./env.js";
+import { trafficFor } from "./request-facts.js";
 import { machineFor, traceIdOf, type Machine } from "./machine.js";
 import {
   buildProvider,
@@ -32,7 +33,7 @@ import {
   type GateCall,
 } from "./oauth.js";
 import { checkRateLimit } from "./rate-limit.js";
-import { recordToolCall, recordToolsList, type MetricStatus } from "./metrics.js";
+import { recordToolCall, recordToolsList, type MetricStatus, type Traffic } from "./metrics.js";
 import { ToolError, type ToolContext } from "./tool.js";
 import { KIT_VERSION } from "./version.js";
 
@@ -192,9 +193,11 @@ interface ReqFacts {
   client: ReturnType<typeof clientFamily>;
   country: string;
   callerKey: string;
+  traffic: Traffic;
 }
 
 async function reqFacts(
+  config: McpConfig,
   env: Env,
   request: Request,
   body: unknown,
@@ -205,6 +208,7 @@ async function reqFacts(
     client: clientFamily(ip, clientInfoName(body), request.headers.get("user-agent") ?? undefined),
     country: (request as unknown as { cf?: { country?: string } }).cf?.country ?? "",
     callerKey: await callerKeyFor(env.IP_HASH_SALT, userId, ip).catch(() => ""),
+    traffic: await trafficFor(config, env, request).catch(() => "external" as const),
   };
 }
 
@@ -238,7 +242,7 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
   const latencyMs = Date.now() - t0;
 
   if (calls.length > 0) {
-    const facts = await reqFacts(env, request, body, ip, userId);
+    const facts = await reqFacts(config, env, request, body, ip, userId);
     const remaining = [...finishes];
     ctx.waitUntil(
       (async () => {
@@ -251,6 +255,7 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
           if (!tool) log("unknown_tool", { name: call.name.replace(/[^\x20-\x7e]/g, "?").slice(0, 64) });
           recordToolCall(env, {
             callerKey: facts.callerKey,
+            traffic: facts.traffic,
             slug: config.slug,
             tool: tool ? tool.name : "unknown",
             // The SDK answers isError without running execute on a schema
@@ -271,11 +276,12 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
     );
   }
   if (asksToolsList(body)) {
-    const facts = await reqFacts(env, request, body, ip, userId);
+    const facts = await reqFacts(config, env, request, body, ip, userId);
     ctx.waitUntil(
       Promise.resolve().then(() =>
         recordToolsList(env, {
           callerKey: facts.callerKey,
+          traffic: facts.traffic,
           slug: config.slug,
           status: res.ok ? "ok" : "error",
           code: res.ok ? "" : `http_${res.status}`,
@@ -357,7 +363,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
             .text()
             .then((t) => new TextEncoder().encode(t).length)
             .catch(() => -1);
-          const facts = await reqFacts(e, req, body, ip, userId);
+          const facts = await reqFacts(config, e, req, body, ip, userId);
           const era = await isLegacyRequest(req)
             .then((legacy) => (legacy ? ("legacy" as const) : ("modern" as const)))
             .catch(() => "legacy" as const);
@@ -367,6 +373,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
                 const tool = config.tools.find((t) => t.name === call.name);
                 recordToolCall(e, {
                   callerKey: facts.callerKey,
+                  traffic: facts.traffic,
                   slug: config.slug,
                   tool: tool ? tool.name : "unknown",
                   status: "forbidden",
@@ -453,11 +460,12 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
         const latencyMs = Date.now() - t0;
         ctx.waitUntil(
           (async () => {
-            const facts = await reqFacts(env, request, body, ip, null);
+            const facts = await reqFacts(config, env, request, body, ip, null);
             for (const call of calls) {
               const tool = config.tools.find((t) => t.name === call.name);
               recordToolCall(env, {
                 callerKey: decision.callerKey ?? "",
+                traffic: facts.traffic,
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
                 status: "rate_limited",
@@ -498,11 +506,12 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
         const latencyMs = Date.now() - t0;
         ctx.waitUntil(
           (async () => {
-            const facts = await reqFacts(env, request, body, ip, null);
+            const facts = await reqFacts(config, env, request, body, ip, null);
             for (const call of calls) {
               const tool = config.tools.find((t) => t.name === call.name);
               recordToolCall(env, {
                 callerKey: facts.callerKey,
+                traffic: facts.traffic,
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
                 status: "unauthorized",
@@ -540,11 +549,12 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
         const latencyMs = Date.now() - t0;
         ctx.waitUntil(
           (async () => {
-            const facts = await reqFacts(env, request, body, ip, null);
+            const facts = await reqFacts(config, env, request, body, ip, null);
             for (const call of calls) {
               const tool = config.tools.find((t) => t.name === call.name);
               recordToolCall(env, {
                 callerKey: facts.callerKey,
+                traffic: facts.traffic,
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
                 status: "unauthorized",

@@ -13,6 +13,9 @@ export interface McpConfig {
   /** Sign-in before anything (initialize, tools/list, public tools): Claude asks for it when the connector is added, and
    * the docs page lists no tools. For an owner-only MCP; leave it out for a public one. */
   requireAuth?: boolean;
+  /** "internal" for an MCP only its operator uses: every metrics row is marked as own traffic. Otherwise a call is
+   * marked internal only by the `X-Api-Key` header matching the secret `INTERNAL_KEY_SHA256`. */
+  traffic?: "internal";
   tools: ToolDef[];
   /** Optional prompt templates (prompts/list, prompts/get). Public; leave out for none. */
   prompts?: PromptDef[];

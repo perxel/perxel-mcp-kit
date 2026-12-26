@@ -15,6 +15,8 @@ export interface Env {
   COOKIE_ENCRYPTION_KEY?: string;
   /** Secret, optional: keys for programs, JSON of name to `{ sha256, scopes }` (kit/core/machine.ts). */
   MACHINE_KEYS?: string;
+  /** Secret, optional: SHA-256 (hex) of the key that marks the operator's own calls (`X-Api-Key`). */
+  INTERNAL_KEY_SHA256?: string;
   ACCESS_CLIENT_ID?: string;
   ACCESS_CLIENT_SECRET?: string;
   ACCESS_TOKEN_URL?: string;

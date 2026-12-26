@@ -4,7 +4,15 @@ import { KIT_VERSION } from "./version.js";
 
 export type MetricStatus = "ok" | "error" | "invalid_input" | "unauthorized" | "forbidden" | "rate_limited";
 
-export interface MetricRow {
+export type Traffic = "internal" | "external";
+
+/** Columns added in kit 0.11.0 (`blobs[10]` on). All optional: empty when not known. */
+export interface RowExtras {
+  /** The operator's own traffic or outside use. A label only: it changes nothing else. */
+  traffic?: Traffic;
+}
+
+export interface MetricRow extends RowExtras {
   callerKey: string; // "u:…" / "ip:…" / ""
   slug: string;
   tool: string; // "unknown" when the tool name wasn't found
@@ -42,7 +50,7 @@ export const ASK_TURN_TOOL = "ask.turn";
 export const TOOLS_LIST_ROW = "tools.list";
 
 /** One Analytics Engine row, before it is laid out in columns (STANDARD.md, "Metrics row"). */
-export interface Row {
+export interface Row extends RowExtras {
   callerKey: string;
   slug: string;
   tool: string;
@@ -67,7 +75,10 @@ export function writeRow(env: Env, row: Row): void {
   try {
     analytics.writeDataPoint({
       indexes: [row.callerKey],
-      blobs: [row.slug, row.tool, row.status, row.code, row.client, row.access, row.auth, row.country, row.era, KIT_VERSION],
+      blobs: [
+        row.slug, row.tool, row.status, row.code, row.client, row.access, row.auth, row.country, row.era, KIT_VERSION,
+        row.traffic ?? "external",
+      ],
       doubles: row.doubles,
     });
   } catch {
@@ -75,7 +86,7 @@ export function writeRow(env: Env, row: Row): void {
   }
 }
 
-export interface ToolsListRow {
+export interface ToolsListRow extends RowExtras {
   callerKey: string;
   slug: string;
   status: MetricStatus;
@@ -92,7 +103,7 @@ export function recordToolsList(env: Env, row: ToolsListRow): void {
   writeRow(env, { ...rest, tool: TOOLS_LIST_ROW, access: "public", doubles: [latencyMs, -1, -1] });
 }
 
-export interface AskTurnRow {
+export interface AskTurnRow extends RowExtras {
   callerKey: string;
   slug: string;
   status: "ok" | "error" | "rate_limited";
@@ -126,6 +137,7 @@ export function recordAskTurn(env: Env, row: AskTurnRow): void {
     auth: "anon",
     country: row.country,
     era: "modern",
+    traffic: row.traffic,
     doubles: [
       row.latencyMs,
       row.toolCalls,

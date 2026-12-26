@@ -1,7 +1,7 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import type { McpConfig } from "../core/config.js";
-import { recordToolCall } from "../core/metrics.js";
+import { recordToolCall, type RowExtras } from "../core/metrics.js";
 import { ToolError, type ToolContext, type ToolDef } from "../core/tool.js";
 import type { AskAction, AskLocale } from "./config.js";
 
@@ -33,7 +33,7 @@ export interface AskToolsOptions {
   ctx: ToolContext;
   locale: AskLocale;
   /** Facts for the per-call metrics row. */
-  metrics: { callerKey: string; country: string };
+  metrics: { callerKey: string; country: string } & RowExtras;
   /** Called once per new source (deduplicated by url, at most MAX_SOURCES). */
   onSource?: (source: AskSource) => void;
   /** Called after every tool run, the handoff included. */
@@ -164,7 +164,7 @@ export function buildAskTools(opts: AskToolsOptions): ToolSet {
           return { error: "Internal error" };
         } finally {
           recordToolCall(ctx.env, {
-            callerKey: metrics.callerKey,
+            ...metrics,
             slug: config.slug,
             tool: def.name,
             status,
@@ -172,7 +172,6 @@ export function buildAskTools(opts: AskToolsOptions): ToolSet {
             client: "ask",
             access: "public",
             auth: "anon",
-            country: metrics.country,
             era: "modern",
             latencyMs: Date.now() - t0,
             count,

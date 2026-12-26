@@ -4,6 +4,8 @@
  * Only the hash is stored here. Without the secret nothing changes.
  */
 
+import { sha256Hex } from "./caller.js";
+
 export interface Machine {
   name: string;
   scopes: string[];
@@ -14,13 +16,8 @@ interface Entry {
   scopes?: unknown;
 }
 
-async function sha256Hex(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 /** Compares without stopping at the first difference. */
-function same(a: string, b: string): boolean {
+export function same(a: string, b: string): boolean {
   let diff = a.length ^ b.length;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i % (b.length || 1));
   return diff === 0;

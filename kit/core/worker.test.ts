@@ -144,6 +144,7 @@ describe("metrics rows", () => {
       "",
       "legacy",
       KIT_VERSION,
+      "external",
     ]);
     expect(p.doubles?.[0]).toBeGreaterThanOrEqual(0);
     expect(p.doubles?.[1]).toBe(3);

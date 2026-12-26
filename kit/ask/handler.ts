@@ -17,6 +17,7 @@ import type { AskTurnRow } from "../core/metrics.js";
 import type { ToolContext } from "../core/tool.js";
 import { ASK_CONTEXT_MAX_BYTES, ASK_DEFAULTS, askLimits, type AskConfig, type AskLocale } from "./config.js";
 import { allowedOrigin, preflight, withCors } from "./cors.js";
+import { trafficFor } from "../core/request-facts.js";
 import { cloudflareAskLogger, type AskLogger } from "./logger.js";
 import { askInstructions, summaryInstructions } from "./prompt.js";
 import { redact } from "./redact.js";
@@ -265,9 +266,11 @@ export async function handleAsk(
   if (!origin) return errorResponse("origin", null, { vary: "Origin" });
 
   const callerKey = (await ipCallerKey(env.IP_HASH_SALT, ip).catch(() => null)) ?? "";
+  const traffic = await trafficFor(config, env, request).catch(() => "external" as const);
   const refuse = (code: AskErrorCode, headers?: HeadersInit, fields?: Record<string, unknown>): Response => {
     const row: AskTurnRow = {
       callerKey,
+      traffic,
       slug: config.slug,
       status: code === "rate_limited" ? "rate_limited" : "error",
       code,
@@ -396,6 +399,7 @@ export async function handleAsk(
     log("ask.upstream_error", { message: err instanceof Error ? err.message : String(err) });
     logger.refusal({
       callerKey,
+      traffic,
       slug: config.slug,
       status: "error",
       code: "upstream",
@@ -414,7 +418,7 @@ export async function handleAsk(
         config,
         ctx: toolCtx,
         locale: body.locale,
-        metrics: { callerKey, country },
+        metrics: { callerKey, country, traffic },
         onSource: (s) => {
           cited.push(s.url);
           writer.write({ type: "source-url", sourceId: s.url, url: s.url, title: s.title });
@@ -449,6 +453,7 @@ export async function handleAsk(
             logger.turn(
               {
                 callerKey,
+                traffic,
                 slug: config.slug,
                 status: "ok",
                 code: "",
