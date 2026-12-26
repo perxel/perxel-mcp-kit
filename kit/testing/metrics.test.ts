@@ -145,3 +145,35 @@ describe("blob11: traffic", () => {
     expect(blob(points[0], 11)).toBe("internal");
   });
 });
+
+describe("blob12, blob13: the calling app", () => {
+  const info = (name: unknown, version: unknown) => ({ "io.modelcontextprotocol/clientInfo": { name, version } });
+
+  async function app(sent: Omit<Sent, "env">) {
+    const { env, points } = await envWith();
+    await send({ env, ...sent });
+    return points.length ? [blob(points[0], 12), blob(points[0], 13)] : null;
+  }
+
+  it("takes clientInfo first, then the first product/version of the User-Agent", async () => {
+    const headers = { "user-agent": "some-tool/2.1 (linux) other/9" };
+    expect(await app({ headers, body: call("search_tool", {}, info("Claude Code", "3.0.1")) })).toEqual(["Claude Code", "3.0.1"]);
+    expect(await app({ headers })).toEqual(["some-tool", "2.1"]);
+    expect(await app({ headers: { "user-agent": "node" } })).toEqual(["node", ""]);
+  });
+
+  it("caps to printable ASCII, 40 and 20 characters", async () => {
+    const out = await app({ body: call("search_tool", {}, info(`é\n${"a".repeat(100)}`, "9".repeat(100))) });
+    expect(out).toEqual(["a".repeat(40), "9".repeat(20)]);
+  });
+
+  it("drops an email, the caller's IP and the key", async () => {
+    expect(await app({ body: call("search_tool", {}, info("me@example.com", "1@2")) })).toEqual(["", ""]);
+    expect(await app({ body: call("search_tool", {}, info(`${"x".repeat(60)}@example.com`, "1")) })).toEqual(["", "1"]);
+    expect(await app({ body: call("search_tool", {}, info(`app ${IP}`, IP)) })).toEqual(["", ""]);
+    expect(await app({ body: call("search_tool", {}, info("app 198.51.100.9", "1")) })).toEqual(["", "1"]);
+    expect(await app({ headers: { "X-Api-Key": KEY }, body: call("search_tool", {}, info(KEY, KEY)) })).toEqual(["", ""]);
+    expect(await app({ headers: { "user-agent": "me@example.com/1.0" } })).toEqual(["", "1.0"]);
+    expect(await app({ body: call("search_tool", {}, info(42, {})) })).not.toBeNull();
+  });
+});

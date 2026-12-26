@@ -18,7 +18,7 @@ import type { McpConfig } from "./config.js";
 import { dashPathFor, handleDash, isDashPath } from "./dash.js";
 import { renderDocsPage } from "./docs-page.js";
 import type { Env } from "./env.js";
-import { trafficFor } from "./request-facts.js";
+import { appFor, metaValue, trafficFor } from "./request-facts.js";
 import { machineFor, traceIdOf, type Machine } from "./machine.js";
 import {
   buildProvider,
@@ -33,7 +33,7 @@ import {
   type GateCall,
 } from "./oauth.js";
 import { checkRateLimit } from "./rate-limit.js";
-import { recordToolCall, recordToolsList, type MetricStatus, type Traffic } from "./metrics.js";
+import { recordToolCall, recordToolsList, type MetricStatus, type RowExtras } from "./metrics.js";
 import { ToolError, type ToolContext } from "./tool.js";
 import { KIT_VERSION } from "./version.js";
 
@@ -119,17 +119,6 @@ function asksToolsList(body: unknown): boolean {
   return msgs.some((m) => isRecord(m) && m["method"] === "tools/list");
 }
 
-/** The 2026 client identity (`clientInfo.name`) from the first message that carries it. */
-function clientInfoName(body: unknown): string | undefined {
-  const msgs = Array.isArray(body) ? body : [body];
-  for (const m of msgs) {
-    if (!isRecord(m) || !isRecord(m["params"]) || !isRecord(m["params"]["_meta"])) continue;
-    const info = (m["params"]["_meta"] as Record<string, unknown>)[CLIENT_INFO_META_KEY];
-    if (isRecord(info) && typeof info["name"] === "string") return info["name"] as string;
-  }
-  return undefined;
-}
-
 /** Source status for /health (phase 2 passes real static-source statuses here). */
 export interface SourceStatus {
   from: "memory" | "fetch" | "kv-fallback" | "empty";
@@ -189,11 +178,10 @@ interface McpServeOpts {
   userId: string | null;
 }
 
-interface ReqFacts {
+interface ReqFacts extends RowExtras {
   client: ReturnType<typeof clientFamily>;
   country: string;
   callerKey: string;
-  traffic: Traffic;
 }
 
 async function reqFacts(
@@ -204,8 +192,11 @@ async function reqFacts(
   ip: string | undefined,
   userId: string | null,
 ): Promise<ReqFacts> {
+  const info = metaValue(body, CLIENT_INFO_META_KEY);
+  const name = isRecord(info) && typeof info["name"] === "string" ? info["name"] : undefined;
   return {
-    client: clientFamily(ip, clientInfoName(body), request.headers.get("user-agent") ?? undefined),
+    ...appFor(body, request),
+    client: clientFamily(ip, name, request.headers.get("user-agent") ?? undefined),
     country: (request as unknown as { cf?: { country?: string } }).cf?.country ?? "",
     callerKey: await callerKeyFor(env.IP_HASH_SALT, userId, ip).catch(() => ""),
     traffic: await trafficFor(config, env, request).catch(() => "external" as const),
@@ -254,18 +245,15 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
           // row), so we can see what clients expect; capped, printable only.
           if (!tool) log("unknown_tool", { name: call.name.replace(/[^\x20-\x7e]/g, "?").slice(0, 64) });
           recordToolCall(env, {
-            callerKey: facts.callerKey,
-            traffic: facts.traffic,
+            ...facts,
             slug: config.slug,
             tool: tool ? tool.name : "unknown",
             // The SDK answers isError without running execute on a schema
             // failure (invalid_input) or an unknown tool (error).
             status: finish ? finish.status : tool ? "invalid_input" : "error",
             code: finish ? finish.code : tool ? "invalid_params" : "method_not_found",
-            client: facts.client,
             access: tool ? tool.access : "public",
             auth: metricAuth,
-            country: facts.country,
             era,
             latencyMs,
             count: finish ? finish.count : -1,
@@ -280,14 +268,11 @@ async function serveMcp(opts: McpServeOpts): Promise<Response> {
     ctx.waitUntil(
       Promise.resolve().then(() =>
         recordToolsList(env, {
-          callerKey: facts.callerKey,
-          traffic: facts.traffic,
+          ...facts,
           slug: config.slug,
           status: res.ok ? "ok" : "error",
           code: res.ok ? "" : `http_${res.status}`,
-          client: facts.client,
           auth: metricAuth,
-          country: facts.country,
           era,
           latencyMs,
         }),
@@ -372,16 +357,13 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
               for (const call of calls) {
                 const tool = config.tools.find((t) => t.name === call.name);
                 recordToolCall(e, {
-                  callerKey: facts.callerKey,
-                  traffic: facts.traffic,
+                  ...facts,
                   slug: config.slug,
                   tool: tool ? tool.name : "unknown",
                   status: "forbidden",
                   code: "insufficient_scope",
-                  client: facts.client,
                   access: tool ? tool.access : "public",
                   auth: "user",
-                  country: facts.country,
                   era,
                   latencyMs: Date.now() - t0,
                   count: -1,
@@ -464,16 +446,14 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
             for (const call of calls) {
               const tool = config.tools.find((t) => t.name === call.name);
               recordToolCall(env, {
+                ...facts,
                 callerKey: decision.callerKey ?? "",
-                traffic: facts.traffic,
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
                 status: "rate_limited",
                 code: "",
-                client: facts.client,
                 access: tool ? tool.access : "public",
                 auth: "anon",
-                country: facts.country,
                 era: "legacy",
                 latencyMs,
                 count: -1,
@@ -510,16 +490,13 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
             for (const call of calls) {
               const tool = config.tools.find((t) => t.name === call.name);
               recordToolCall(env, {
-                callerKey: facts.callerKey,
-                traffic: facts.traffic,
+                ...facts,
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
                 status: "unauthorized",
                 code: "",
-                client: facts.client,
                 access: tool ? tool.access : "public",
                 auth: "anon",
-                country: facts.country,
                 era,
                 latencyMs,
                 count: -1,
@@ -553,16 +530,13 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
             for (const call of calls) {
               const tool = config.tools.find((t) => t.name === call.name);
               recordToolCall(env, {
-                callerKey: facts.callerKey,
-                traffic: facts.traffic,
+                ...facts,
                 slug: config.slug,
                 tool: tool ? tool.name : "unknown",
                 status: "unauthorized",
                 code: "invalid_token",
-                client: facts.client,
                 access: tool ? tool.access : "public",
                 auth: "anon",
-                country: facts.country,
                 era,
                 latencyMs,
                 count: -1,

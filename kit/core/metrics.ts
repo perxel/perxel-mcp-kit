@@ -10,6 +10,9 @@ export type Traffic = "internal" | "external";
 export interface RowExtras {
   /** The operator's own traffic or outside use. A label only: it changes nothing else. */
   traffic?: Traffic;
+  /** The calling app's name and version, already cleaned (request-facts.ts). */
+  clientName?: string;
+  clientVersion?: string;
 }
 
 export interface MetricRow extends RowExtras {
@@ -78,6 +81,8 @@ export function writeRow(env: Env, row: Row): void {
       blobs: [
         row.slug, row.tool, row.status, row.code, row.client, row.access, row.auth, row.country, row.era, KIT_VERSION,
         row.traffic ?? "external",
+        row.clientName ?? "",
+        row.clientVersion ?? "",
       ],
       doubles: row.doubles,
     });
