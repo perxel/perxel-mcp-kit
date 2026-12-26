@@ -1,5 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  internalKey,
+  ownHost,
+  tagFor,
   askRequestBody,
   parseAskQuestions,
   parseAskSse,
@@ -288,5 +294,35 @@ describe("askRequestBody", () => {
     expect(body.page).toBe("/eval");
     expect(body.turnstileToken).toBe(TEST_TURNSTILE_TOKEN);
     expect(body.turnstileToken).toBe("XXXX.DUMMY.TOKEN.XXXX");
+  });
+});
+
+describe("the own-traffic key", () => {
+  const config = '{\n  // "MCP_PUBLIC_URL": "https://commented.example.com",\n  "vars": { "MCP_PUBLIC_URL": "https://mcp.example.com" }\n}';
+
+  it("reads this repo's own host from the wrangler config", () => {
+    expect(ownHost(config)).toBe("mcp.example.com");
+    expect(ownHost("{}")).toBeNull();
+  });
+
+  it("comes from the variable, else the key file, else nowhere", () => {
+    const dir = mkdtempSync(join(tmpdir(), "eval-key-"));
+    const file = join(dir, "internal.env");
+    writeFileSync(file, "# comment\nMCP_INTERNAL_KEY=from-file\n");
+    expect(internalKey({ MCP_INTERNAL_KEY: "from-env", MCP_INTERNAL_KEY_FILE: file }, dir)).toBe("from-env");
+    expect(internalKey({ MCP_INTERNAL_KEY_FILE: file }, dir)).toBe("from-file");
+    expect(internalKey({}, dir)).toBeNull();
+    rmSync(dir, { recursive: true });
+  });
+
+  it("is sent only to this repo's own host over https, or localhost", () => {
+    const sent = (url: string) => tagFor(new URL(url), "k", "mcp.example.com").headers["x-api-key"];
+    expect(sent("https://mcp.example.com/mcp")).toBe("k");
+    expect(sent("http://localhost:8788/mcp")).toBe("k");
+    expect(sent("http://127.0.0.1:8788/mcp")).toBe("k");
+    for (const url of ["http://mcp.example.com/mcp", "https://other.example.com/mcp", "https://mcp.example.com.evil.test/mcp"]) {
+      expect(sent(url), url).toBeUndefined();
+    }
+    expect(tagFor(new URL("https://mcp.example.com/mcp"), null, "mcp.example.com")).toEqual({ headers: {} });
   });
 });

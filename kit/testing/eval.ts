@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export interface EvalCall {
@@ -63,10 +65,54 @@ export function isLocalhost(url: URL): boolean {
   return url.hostname === "localhost" || url.hostname === "127.0.0.1";
 }
 
+/** The key that marks the operator's own calls: `MCP_INTERNAL_KEY`, else the same line in the key file. */
+export function internalKey(env: Record<string, string | undefined> = process.env, home: string = homedir()): string | null {
+  if (env["MCP_INTERNAL_KEY"]) return env["MCP_INTERNAL_KEY"];
+  const file = env["MCP_INTERNAL_KEY_FILE"] || join(home, ".config/perxel-mcp/internal.env");
+  try {
+    const line = /^\s*(?:export\s+)?MCP_INTERNAL_KEY\s*=\s*["']?([^"'\s]+)/m.exec(readFileSync(file, "utf8"));
+    return line?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The host of `MCP_PUBLIC_URL` in this repo's wrangler config (comment lines skipped), or null. */
+export function ownHost(wranglerConfig: string): string | null {
+  const code = wranglerConfig.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  const url = /"MCP_PUBLIC_URL"\s*:\s*"([^"]+)"/.exec(code)?.[1];
+  try {
+    return url ? new URL(url).host : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The `X-Api-Key` header for a target: only this repo's own MCP (over https) or localhost ever gets the key.
+ * A request carrying it follows no redirect, which would take the header with it.
+ */
+export function tagFor(target: URL, key: string | null, host: string | null): { headers: Record<string, string>; redirect?: "error" } {
+  const own = isLocalhost(target) || (target.protocol === "https:" && target.host === host);
+  return key && own ? { headers: { "x-api-key": key }, redirect: "error" } : { headers: {} };
+}
+
+function tag(url: string | URL): { headers: Record<string, string>; redirect?: "error" } {
+  let host: string | null = null;
+  try {
+    host = ownHost(readFileSync("wrangler.mcp.jsonc", "utf8"));
+  } catch {
+    // no config here: localhost only
+  }
+  return tagFor(new URL(url), internalKey(), host);
+}
+
 async function callTool(url: string, tool: string, args: Record<string, unknown>): Promise<string> {
+  const own = tag(url);
   const res = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    ...own,
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...own.headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} calling ${tool}`);
@@ -456,6 +502,7 @@ async function runAsk(argv: string[]): Promise<void> {
   }
 
   const rows: AskRow[] = [];
+  const own = tag(args.url);
   for (const question of questions) {
     let started = Date.now();
     let turn: AskTurn;
@@ -464,7 +511,9 @@ async function runAsk(argv: string[]): Promise<void> {
       const send = () =>
         fetch(args.url, {
           method: "POST",
+          ...own,
           headers: {
+            ...own.headers,
             "content-type": "application/json",
             accept: "text/event-stream",
             origin: args.origin,
