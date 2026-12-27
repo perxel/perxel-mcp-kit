@@ -42,6 +42,31 @@ Every MCP built from this kit follows this checklist. The kit enforces it; clone
 - Rate-limiter `namespace_id`s are unique per Cloudflare account: change per MCP.
 - Run production on Workers Paid, not free (the free 10 ms CPU cap per request is a real risk).
 
+## Where the answers come from (decided 2026-12-27)
+
+One API per project. The website and the MCP both ask it; rules and data exist once.
+
+```
+browser  -->  website Worker: pages are plain files; public routes only from one list, each with a caller, a limit and a most
+AI app   -->  MCP Worker: names, descriptions, input checks, limits  -- service binding -->  the API's private entry point
+```
+
+- **Data in files** (Shuttlepedia, OpenWallet): the API is in the website's Worker. Data and rules are bundled and prepared while it starts, because startup is not counted in a call's CPU time. The MCP asks a named `WorkerEntrypoint` called `Internal`: it has no public address.
+- **Data in a database** (OpenRace): the API is its own Worker, so it can run next to the database (`placement: smart`). The website and the MCP ask it over service bindings. Moving it into the website's Worker would make one of the two slower.
+- The MCP Worker holds no rules, no data and no second copy of an engine.
+- No public file, page or answer holds the whole dataset. The build checks it.
+- A change to both sides: release the API first, then the MCP. Calls use only names both versions know.
+
+Calls over the free plan's 10 ms of CPU, live, 27 December 2026:
+
+| | Before | After: the MCP | After: the API |
+| --- | --- | --- | --- |
+| Shuttlepedia | 27 of 40 | 1 of 40 | 0 of 24 |
+| OpenWallet | 29 of 38 | 13 of 42 | 21 of 42 (rankings) |
+| OpenRace (kit only) | 25 of 40 | 1 of 39 | 10 of 55 |
+
+The rows compare each project with itself; the mix of calls differs between projects, and for OpenWallet and OpenRace also between columns.
+
 ## Static JSON source
 
 - One JSON file generated at site build time (listed items only, body as plain text), re-checked on a ~10 min interval with conditional requests.
