@@ -3,8 +3,10 @@ import type { Env } from "../core/env.js";
 import { createWorker } from "../core/worker.js";
 // The clone's own config: this test runs against whatever the clone defines.
 import config from "../../mcp.config.js";
+import { ask } from "../ask/index.js";
 
-const worker = createWorker(config);
+// Handed over always: this runs with a clone's own config, which may have an `ask` block.
+const worker = createWorker(config, { ask });
 
 function testEnv() {
   const points: AnalyticsEngineDataPoint[] = [];
