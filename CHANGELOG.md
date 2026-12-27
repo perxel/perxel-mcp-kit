@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- Tests only: the kit's own tests also pass in an MCP that has Ask. `pnpm kit:update v0.12.1`, nothing else.
+
 ## 0.12.0
 
 - Less CPU time on a fresh Worker's first call. The usual requests (`initialize`, `ping`,

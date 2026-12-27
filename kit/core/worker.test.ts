@@ -340,7 +340,7 @@ describe("/health", () => {
 
 describe("docs page", () => {
   it.skipIf(exampleConfig.requireAuth === true)("contains every tool name of the example config", async () => {
-    const worker = createWorker(exampleConfig);
+    const worker = createWorker(exampleConfig, { ask });
     const { env } = fakeEnv();
     const { ctx } = fakeCtx();
     const res = await worker.fetch(new Request("https://mcp.example.com/"), env, ctx);

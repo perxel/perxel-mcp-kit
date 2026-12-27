@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { Env } from "../core/env.js";
 import { createWorker } from "../core/worker.js";
 import config from "../../mcp.config.js";
+import { ask } from "../ask/index.js";
 import {
   TEST_ACCESS,
   TEST_ACCESS_EMAIL,
@@ -23,7 +24,8 @@ import {
  * provider flow (`mintToken`); Access is stubbed (signed id_token + JWKS).
  */
 
-const worker = createWorker(config);
+// Handed over always: this runs with a clone's own config, which may have an `ask` block.
+const worker = createWorker(config, { ask });
 // Any public tool that accepts no arguments stands in for "a public call", so
 // the gate tests run against whatever tools the clone defines.
 const publicTool = config.tools.find((t) => t.access === "public" && t.inputSchema.safeParse({}).success);
@@ -140,7 +142,7 @@ describe("gate", () => {
 });
 
 describe("requireAuth", () => {
-  const locked = createWorker({ ...config, requireAuth: true });
+  const locked = createWorker({ ...config, requireAuth: true }, { ask });
   it("initialize and tools/list without token → 401 naming every scope", async () => {
     for (const method of ["initialize", "tools/list"]) {
       const res = await locked.fetch(mcpRequest({ jsonrpc: "2.0", id: 1, method, params: method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } : {} }), gateEnv.env, fakeExecCtx().ctx);
