@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0
+
+- Less CPU time on a fresh Worker's first call. The usual requests (`initialize`, `ping`,
+  `notifications/initialized`, `tools/list`, `tools/call`) are answered by a small handler of the
+  kit's own (`kit/core/light.ts`); everything else, wrong input included, goes to the SDK as before.
+  The answers are the same, `kit/testing/light.test.ts` compares the two.
+- **An MCP with Ask changes one line:** `createWorker(config, { ask })`, with `ask` from
+  `kit/ask/index.js`. The Worker refuses to start without it. An MCP without Ask no longer carries
+  the AI SDK and changes nothing.
+
 ## 0.11.0
 
 Better metrics rows, and each tool result sent once.
