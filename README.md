@@ -464,9 +464,16 @@ pnpm kit:update [ref] [--from <local path>]
 
 Ask answers a website's visitors from the MCP's own **public** tools, called
 in process (not over MCP), through a model on OpenRouter or Anthropic's API
-directly (AI SDK). Add an
-`ask` block to `mcp.config.ts` to switch it on; without one, none of the
-routes below exist (404).
+directly (AI SDK). Two steps switch it on: an `ask` block in `mcp.config.ts`,
+and the module passed to the Worker in `src/index.ts` (since 0.12.0):
+
+```ts
+import { ask } from "../kit/ask/index.js";
+export default createWorker(config, { ask });
+```
+
+Without the block none of the routes below exist (404), and without the import
+the Worker does not carry the AI SDK, which is half of its size.
 
 `ask.tools` lists tools only the chat gets: they are never registered on
 `/mcp` and never shown in `tools/list` or on the docs page. Use it for data

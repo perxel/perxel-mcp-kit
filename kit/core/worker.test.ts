@@ -1,3 +1,4 @@
+import { ask } from "../ask/index.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defineConfig } from "./config.js";
@@ -464,6 +465,10 @@ describe("tools.list rows", () => {
     expect(p.doubles?.[1]).toBe(-1);
   });
 
+  it("refuses an `ask` block without the Ask module", () => {
+    expect(() => createWorker({ ...config, ask: {} as never })).toThrow(/createWorker\(config, \{ ask \}\)/);
+  });
+
   it("never lists ask.tools on /mcp, and tells tools they run via mcp", async () => {
     const vias: unknown[] = [];
     const chatOnly = defineTool({
@@ -493,6 +498,7 @@ describe("tools.list rows", () => {
         tools: [viaTool],
         ask: { model: "m", systemPrompt: "p", allowedOrigins: ["https://x.test"], handoff: [], topics: ["general"], tools: [chatOnly] },
       }),
+      { ask },
     );
     const { env } = fakeEnv();
     const { ctx } = fakeCtx();

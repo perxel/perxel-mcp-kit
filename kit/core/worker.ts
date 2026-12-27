@@ -9,9 +9,7 @@ import {
   insufficientScope,
   type OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
-import { runAskCron } from "../ask/cron.js";
-import { handleConversations, isConversationsPath } from "../ask/conversations.js";
-import { ASK_PATHS, handleAsk } from "../ask/handler.js";
+import type { AskModule } from "../ask/index.js";
 import { callerKeyFor, clientFamily } from "./caller.js";
 import { handleAuthorizeGet, handleAuthorizePost, handleCallback } from "./access.js";
 import type { McpConfig } from "./config.js";
@@ -42,9 +40,10 @@ import {
   unauthorizedResponse,
   type GateCall,
 } from "./oauth.js";
+import { createLight, lightMessage, lightResponse } from "./light.js";
 import { checkRateLimit } from "./rate-limit.js";
 import { recordToolCall, recordToolsList, type MetricStatus, type RowExtras } from "./metrics.js";
-import { ToolError, type ToolContext } from "./tool.js";
+import { ToolError, type ToolContext, type ToolDef } from "./tool.js";
 import { KIT_VERSION } from "./version.js";
 
 export interface ToolFinish {
@@ -58,6 +57,29 @@ export interface ToolFinish {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Runs one tool on checked input and words its result, for the SDK's server and for the light path alike. */
+async function runTool(def: ToolDef, args: never, toolCtx: ToolContext, onFinish?: (finish: ToolFinish) => void) {
+  try {
+    const result = await def.execute(args, toolCtx);
+    onFinish?.({ tool: def.name, status: "ok", code: "", count: result.count ?? -1 });
+    const text = JSON.stringify(result.data);
+    // Each result goes out once, as text. Only a tool that declares an outputSchema also sends
+    // structuredContent, which that needs (and which must be an object on the wire).
+    return def.outputSchema && isRecord(result.data)
+      ? { content: [{ type: "text" as const, text }], structuredContent: result.data }
+      : { content: [{ type: "text" as const, text }] };
+  } catch (err) {
+    if (err instanceof ToolError) {
+      const status = err.code === "bad_input" ? "invalid_input" as const : "error" as const;
+      onFinish?.({ tool: def.name, status, code: err.code, count: -1, inputs: err.inputs });
+      return { content: [{ type: "text" as const, text: err.message }], isError: true };
+    }
+    toolCtx.log("tool.internal_error", { tool: def.name, stack: err instanceof Error ? err.stack : String(err) });
+    onFinish?.({ tool: def.name, status: "error", code: "internal", count: -1 });
+    return { content: [{ type: "text" as const, text: "Internal error" }], isError: true };
+  }
 }
 
 /** Builds the per-request McpServer from the clone config (a fresh server per request: stateless). */
@@ -83,27 +105,7 @@ export function buildServer(
         ...(def.outputSchema ? { outputSchema: def.outputSchema } : {}),
         annotations: { readOnlyHint: true, ...def.annotations },
       },
-      async (args) => {
-        try {
-          const result = await def.execute(args, toolCtx);
-          hooks?.onFinish?.({ tool: def.name, status: "ok", code: "", count: result.count ?? -1 });
-          const text = JSON.stringify(result.data);
-          // Each result goes out once, as text. Only a tool that declares an outputSchema also sends
-          // structuredContent, which that needs (and which must be an object on the wire).
-          return def.outputSchema && isRecord(result.data)
-            ? { content: [{ type: "text" as const, text }], structuredContent: result.data }
-            : { content: [{ type: "text" as const, text }] };
-        } catch (err) {
-          if (err instanceof ToolError) {
-            const status = err.code === "bad_input" ? "invalid_input" as const : "error" as const;
-            hooks?.onFinish?.({ tool: def.name, status, code: err.code, count: -1, inputs: err.inputs });
-            return { content: [{ type: "text" as const, text: err.message }], isError: true };
-          }
-          toolCtx.log("tool.internal_error", { tool: def.name, stack: err instanceof Error ? err.stack : String(err) });
-          hooks?.onFinish?.({ tool: def.name, status: "error", code: "internal", count: -1 });
-          return { content: [{ type: "text" as const, text: "Internal error" }], isError: true };
-        }
-      },
+      async (args) => runTool(def, args as never, toolCtx, hooks?.onFinish),
     );
   }
   for (const prompt of config.prompts ?? []) {
@@ -150,6 +152,8 @@ export interface HealthSource {
 export interface WorkerOptions {
   /** Sources reported by /health: a `createStaticSource` result (live) or a fixed status. */
   sources?: Record<string, SourceStatus | HealthSource>;
+  /** `ask` from kit/ask/index.js: needed when the config has an `ask` block, and only then. */
+  ask?: AskModule;
 }
 
 async function sourceStatuses(
@@ -190,6 +194,7 @@ interface McpServeOpts {
   toolAuth: ToolContext["auth"];
   metricAuth: "anon" | "user";
   userId: string | null;
+  light: ReturnType<typeof createLight>;
 }
 
 interface ReqFacts extends RowExtras {
@@ -225,23 +230,24 @@ async function reqFacts(
  * carries the verified identity (or null).
  */
 async function serveMcp(opts: McpServeOpts): Promise<Response> {
-  const { request, env, ctx, config, requestId, log, t0, ip, body, era, toolAuth, metricAuth, userId } = opts;
+  const { request, env, ctx, config, requestId, log, t0, ip, body, era, toolAuth, metricAuth, userId, light } = opts;
   const calls = gateCallsFromBody(body);
   const finishes: ToolFinish[] = [];
-  const perRequest = createMcpHandler(
-    () => {
-      const toolCtx: ToolContext = { env, auth: toolAuth, requestId, log, via: "mcp" };
-      return buildServer(config, toolCtx, { onFinish: (f) => finishes.push(f) });
-    },
-    { legacy: "stateless" },
-  );
-  const res = await perRequest.fetch(request);
+  const toolCtx: ToolContext = { env, auth: toolAuth, requestId, log, via: "mcp" };
+  const onFinish = (f: ToolFinish) => void finishes.push(f);
+  const message = lightMessage(request, body);
+  const quick = message ? await light(message, (def, args) => runTool(def, args, toolCtx, onFinish)) : null;
+  const res = quick
+    ? lightResponse(quick)
+    : await createMcpHandler(() => buildServer(config, toolCtx, { onFinish }), { legacy: "stateless" }).fetch(request);
   // Read the body for its size only on a tools/call: that response ends. A
   // stream that stays open (2026-07-28 `subscriptions/listen`) would never
   // end, so reading it would hold the response back until the client gives up.
-  const answer = calls.length > 0
-    ? await res.clone().text().catch(() => null)
-    : null;
+  const answer = quick
+    ? quick.text
+    : calls.length > 0
+      ? await res.clone().text().catch(() => null)
+      : null;
   const bytes = answer === null ? -1 : new TextEncoder().encode(answer).length;
   const latencyMs = Date.now() - t0;
 
@@ -336,6 +342,10 @@ function machineContext(ctx: ExecutionContext, machine: Machine, publicUrl: stri
  * calls without a token; anything carrying a token goes through the provider.
  */
 export function createWorker(config: McpConfig, opts?: WorkerOptions) {
+  if (config.ask && !opts?.ask) throw new Error('the config has an `ask` block: pass it on, createWorker(config, { ask }) with ask from "kit/ask/index.js"');
+  const ask = config.ask ? opts?.ask : undefined;
+  const light = createLight(config);
+
   async function fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -422,6 +432,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
             : { userId: "unknown", scopes: granted },
           metricAuth: "user",
           userId,
+          light,
         });
       },
     };
@@ -498,7 +509,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
         return res;
       }
 
-      const era = await isLegacyRequest(request).catch(() => true) ? ("legacy" as const) : ("modern" as const);
+      const era = lightMessage(request, body) || await isLegacyRequest(request).catch(() => true) ? ("legacy" as const) : ("modern" as const);
       const names = calls.map((call) => call.name);
       const authHeader = request.headers.get("Authorization");
       const needsAuth = config.requireAuth === true || needsAuthFor(config, names);
@@ -507,7 +518,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
       if (!authHeader && !needsAuth) {
         return serveMcp({
           request, env, ctx, config, requestId, log, t0, ip, body, era,
-          toolAuth: null, metricAuth: "anon", userId: null,
+          toolAuth: null, metricAuth: "anon", userId: null, light,
         });
       }
 
@@ -613,16 +624,16 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
     }
 
     // Ask routes exist only when the config has an `ask` block; otherwise they 404 below.
-    if (config.ask && (ASK_PATHS as readonly string[]).includes(path)) {
-      const res = await handleAsk(request, env, ctx, config, log);
+    if (ask?.paths.includes(path)) {
+      const res = await ask.handle(request, env, ctx, config, log);
       log("request", { route: "ask", path, method: request.method, status: res.status });
       return res;
     }
 
     const dashPath = dashPathFor(env);
     // Ask conversation review: always behind Access, even with DASH_PUBLIC=true.
-    if (dashPath && config.ask && isConversationsPath(path, dashPath)) {
-      const res = await handleConversations(request, env, config, dashPath);
+    if (dashPath && ask?.isConversationsPath(path, dashPath)) {
+      const res = await ask.handleConversations(request, env, config, dashPath);
       log("request", { route: "dash-conversations", method: request.method, status: res.status });
       return res;
     }
@@ -641,7 +652,7 @@ export function createWorker(config: McpConfig, opts?: WorkerOptions) {
   /** Cron trigger: the Ask daily job (topic labels, retention). A no-op without `config.ask`. */
   async function scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const log = (event: string, fields?: Record<string, unknown>) => console.log(JSON.stringify({ event, ...fields }));
-    ctx.waitUntil(runAskCron(config, env, {}, log).then(() => undefined));
+    if (ask) ctx.waitUntil(ask.cron(config, env, {}, log).then(() => undefined));
   }
 
   return { fetch, scheduled };
